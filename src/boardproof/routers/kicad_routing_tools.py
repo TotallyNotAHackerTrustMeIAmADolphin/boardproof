@@ -1353,6 +1353,7 @@ def run_kicad_routing_tools(
     max_iterations: int | None = None,
     timeout: int = 300,
     advanced_flags: dict[str, Any] | None = None,
+    nets: tuple[str, ...] = ("*",),
 ) -> dict:
     """Run KRT's `route.py` on `input_pcb` through `run_router_script`.
 
@@ -1400,6 +1401,7 @@ def run_kicad_routing_tools(
         json_out=json_out,
         pour_info=pour_info,
         advanced_flags=advanced_flags,
+        nets=nets,
     )
     run = run_router_script(
         "route.py", route_args, output_pcb=output_pcb, original_pcb=handed, timeout=timeout,

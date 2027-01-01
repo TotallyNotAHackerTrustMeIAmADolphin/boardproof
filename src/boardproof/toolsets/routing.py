@@ -344,7 +344,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import programs, board_frame, board_routing_view, board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, decoupling_copper, copper_width_compare, dangling_copper as _dangling_copper, drc_limits, guided_route as _guided_route, jog_straightening as _jog_straightening, kept_nets, kicad_cli, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, pin_tracks, placement_anchor, placement_quality, raw_geometry, report_nets, rule_files, spec_check, track_edit as _track_edit, track_lock, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
+from boardproof import programs, board_frame, board_routing_view, board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, decoupling_copper, copper_width_compare, dangling_copper as _dangling_copper, drc_limits, guided_route as _guided_route, jog_straightening as _jog_straightening, kept_nets, kicad_cli, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, pin_tracks, placement_anchor, placement_quality, raw_geometry, report_nets, route_selection, rule_files, spec_check, track_edit as _track_edit, track_lock, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
 from boardproof.routers import kicad_routing_tools as krt_backend
 from boardproof.toolsets import verification
 
@@ -530,6 +530,7 @@ def find_freerouting_jar() -> Path:
 
 
 # The route proposals say this themselves: an agent that starts with them has read nothing on the baseline.
+HAND_WORK_NOTE = f"The route is the start of the hand work. {placement_quality.MOVE_A_PART}"
 BASELINE_NOTE = (" verify_board gives a PASS only against a rules baseline pinned before the change; none is pinned "
                  "by this call (pin_rule_baseline pins one, before confirm_route).")
 
@@ -1594,16 +1595,7 @@ def _pre_existing_filled_zone_report(board: Any, root: Any) -> dict | None:
     # Top-level zones only: the model's ``zones`` does not list footprint-nested ones (they stay unread, as before).
     raw_of = dict(zip(map(id, zones), _align_raw(zones, raw_zones, "zone", _same_zone), strict=True))
 
-    def _has_stored_fill(raw: Any) -> bool:
-        for child in raw.children:
-            if child.is_atom or child.name not in ("filled_polygon", "fill_segments"):
-                continue
-            pts = raw_geometry.child(child, "pts")
-            if pts is not None and any(not p.is_atom for p in pts.children):
-                return True
-        return False
-
-    pours = [zone for zone in zones if _has_stored_fill(raw_of[id(zone)])]
+    pours = [zone for zone in zones if route_selection.has_stored_fill(raw_of[id(zone)])]
     if not pours:
         return None
     nets = raw_geometry.net_table(root)
@@ -1753,10 +1745,25 @@ def _drc_counts(report: dict) -> dict:
         "violation_count": len(violations),
         "error_count": sum(1 for v in violations if verify_board._severity_class(v) == "error"),
         "unconnected_count": len(report["unconnected_items"]),
-        "short_count": sum(1 for v in violations if v.get("type") in _SHORT_VIOLATION_TYPES),
+        **_short_fields(violations, report["net_comparison"]),
         **({"at_least": f"KiCad stops listing {', '.join(cut)} at its limit: a count that holds them means at least "
                         "that many"} if cut else {}),
     }
+
+
+def _short_fields(violations: list, comparison: dict) -> dict:
+    """``short_count``: KiCad's shorting findings plus the copper whose file net differs from KiCad's (issue 931:
+    KiCad's DRC judges its own nets and lists none of these). ``None``, never 0, without that comparison."""
+    if comparison["status"] != "complete":
+        return {"short_count": None}
+    listed = sum(1 for v in violations if v.get("type") in _SHORT_VIOLATION_TYPES)
+    differing = comparison["net_differences"]
+    if not differing:
+        return {"short_count": listed}
+    return {"short_count": listed + differing,
+            "short_count_includes": f"{listed} shorting finding(s) of KiCad's DRC and {differing} copper item(s) whose "
+                                    "file net differs from KiCad's (net_comparison); each is a short or a wrong "
+                                    "connection until looked at"}
 
 
 def _drc_summary(pcb_path: str | Path) -> dict:
@@ -1776,7 +1783,8 @@ def _open_nets(pcb_path: str | Path, report: dict) -> dict:
         nets = [None] * len(entries)
     unknown = nets.count(None)
     complete = len(entries) < drc_limits.list_limit("unconnected_items") and not unknown
-    return {"open_nets": sorted({n for n in nets if n}), "open_links_net_unknown": unknown, "open_nets_complete": complete}
+    return {"open_nets": sorted({n for n in nets if n}), "open_links_net_unknown": unknown, "open_nets_complete": complete,
+            **({"open_links_by_net": dict(counts)} if (counts := Counter(n for n in nets if n)) else {})}
 
 
 def _open_note(path: Path, summary: dict | None) -> str:
@@ -1799,9 +1807,10 @@ def _open_note(path: Path, summary: dict | None) -> str:
     return note
 
 
-def _drc_before_route(board: Path, scratch: Path) -> dict:
-    """The counts of the board before the route, measured as the trial boards are: on a ``_trial_copy``."""
-    return _drc_counts(_refilled_report(_trial_copy(board, scratch)))
+def _before_route(board: Path, scratch: Path) -> tuple[dict, dict]:
+    """``(counts, report)`` of the board before the route, measured as the trial boards are: on a ``_trial_copy``."""
+    report = _refilled_report(_trial_copy(board, scratch))
+    return _drc_counts(report), report
 
 
 def _drc_of_board(pcb_path: str | Path) -> dict:
@@ -1825,6 +1834,13 @@ def _comparison_note(attempts: list[dict]) -> dict:
                                "at least that many and the chosen attempt is not proven to have the fewest findings."}
 
 
+_SHORTS_NOT_KNOWN = 10 ** 9  # ranks behind every known count
+
+
+def _score_report(score: tuple[int, int, int]) -> dict:
+    return {"shorts": None if score[0] == _SHORTS_NOT_KNOWN else score[0], "unconnected": score[1], "violations": score[2]}
+
+
 def _route_score(summary: dict) -> tuple[int, int, int]:
     """Lower is better. Shorts dominate (a short is a hard failure), then
     missing connections, then remaining violations.
@@ -1832,7 +1848,9 @@ def _route_score(summary: dict) -> tuple[int, int, int]:
     This exists because Freerouting's own score cannot be trusted to rank
     attempts -- module docstring finding #7.
     """
-    return (summary.get("short_count", 0), summary.get("unconnected_count", 0), summary.get("violation_count", 0))
+    shorts = summary.get("short_count", 0)
+    return (_SHORTS_NOT_KNOWN if shorts is None else shorts, summary.get("unconnected_count", 0),
+            summary.get("violation_count", 0))
 
 
 _PIN_TRACKS_RULE = (
@@ -2514,6 +2532,7 @@ def _propose_with_kicad_routing_tools(
     manufacturer: str,
     config_id: str | None = None,
     bound: dict[str, str],
+    select: Callable[[dict], route_selection.Selection],
 ) -> dict:
     """The KRT attempt loop. Same contract as the Freerouting loop in
     `propose_route_with_retry`: never writes `path`; every attempt routes a
@@ -2541,9 +2560,13 @@ def _propose_with_kicad_routing_tools(
     with tempfile.TemporaryDirectory() as tmp_dir:
         tmp_root = Path(tmp_dir)
         try:
-            drc_before = _drc_before_route(path, tmp_root / "before")
+            drc_before, report_before = _before_route(path, tmp_root / "before")
         except Exception as exc:  # noqa: BLE001 - without it no count can be told from the board's own
             return _incomplete(f"DRC with refilled zones of the board before the route could not run, nothing routed: {exc}")
+        try:
+            selection = select(report_before)
+        except Exception as exc:  # noqa: BLE001 - a selection that cannot be made routes nothing
+            return _incomplete(f"nothing routed: {exc}")
         overrides_path: Path | None = None
         if escalation == "board" and floors:
             overrides_path = krt_backend.write_fab_overrides(floors, tmp_root / "board_floor_overrides.txt")
@@ -2617,6 +2640,7 @@ def _propose_with_kicad_routing_tools(
                     max_iterations=plan.get("max_iterations"),
                     timeout=timeout_seconds,
                     advanced_flags=flags,
+                    nets=selection.router_nets(),
                 )
             except krt_backend.KicadRoutingToolsError as exc:
                 attempts.append({**base_record, "error": f"KiCadRoutingTools failed: {exc}"})
@@ -2630,7 +2654,8 @@ def _propose_with_kicad_routing_tools(
 
             try:
                 delta = krt_backend.route_delta(path, routed_pcb)
-                trace_specs, via_specs = delta["trace_specs"], delta["via_specs"]
+                trace_specs, via_specs = selection.keep(delta["trace_specs"]), selection.keep(delta["via_specs"])
+                not_applied = len(delta["trace_specs"]) + len(delta["via_specs"]) - len(trace_specs) - len(via_specs)
                 trial_pcb = _trial_copy(path, attempt_dir / "trial")
                 _apply_specs(trial_pcb, trace_specs, via_specs)
                 drc_summary = _drc_summary(trial_pcb)
@@ -2644,8 +2669,9 @@ def _propose_with_kicad_routing_tools(
                     continue
                 break
 
-            diagnosis = _diagnose_krt_routing(drc_summary, trial_status, constraints, run["log"], floors, escalation)
-            score = _route_score(drc_summary)
+            diagnosis = _diagnose_krt_routing(drc_summary, selection.keep_status(trial_status), constraints, run["log"],
+                                              floors, escalation)
+            score = _route_score(selection.counted_open(drc_summary))
             record = {
                 **base_record,
                 "router_elapsed_s": run["elapsed_s"],
@@ -2663,9 +2689,10 @@ def _propose_with_kicad_routing_tools(
                 "delta": {k: delta[k] for k in ("removed_segment_count", "removed_via_count")},
                 "narrower_than_required": narrower,
                 "existing_copper_lost": lost,
+                **({"copper_of_left_out_nets_not_applied": not_applied} if not_applied else {}),
                 "drc_summary": {k: v for k, v in drc_summary.items() if k != "violations"},
                 "diagnosis": diagnosis,
-                "score": {"shorts": score[0], "unconnected": score[1], "violations": score[2]},
+                "score": _score_report(score),
                 "clearance_errors": sum(1 for v in drc_summary["violations"] if v.get("type") == "clearance"),
                 "trace_count": len(trace_specs),
                 "via_count": len(via_specs),
@@ -2733,6 +2760,7 @@ def _propose_with_kicad_routing_tools(
         "best_attempt_diagnosis": best_record.get("diagnosis"),
         "clearance_policy": clearance_policy,
         "narrower_than_required": best_record["narrower_than_required"],
+        "net_selection": selection.report,
         "project_file_policy": (
             "KiCadRoutingTools' rewritten .kicad_pro was discarded on every attempt; all DRC numbers above are "
             "against the board's ORIGINAL rules, and confirm_route applies only traces/vias through kicad_tools."
@@ -2743,10 +2771,12 @@ def _propose_with_kicad_routing_tools(
             "Autorouted output -- review before trusting, even the best-scoring attempt. "
             "Call confirm_route with this revision_token to actually apply it, then run "
             "verify_board on the board: only its PASS is a verdict (pcb_run_drc and the DRC "
-            "counts here are single runs, not the gate)." + BASELINE_NOTE
+            "counts here are single runs, not the gate). " + HAND_WORK_NOTE + BASELINE_NOTE
         ),
     }
-    result["warning"] = _open_note(path, best_record.get("drc_summary")) + result["warning"]
+    summary = best_record.get("drc_summary")
+    result["warning"] = (_open_note(path, selection.counted_open(summary or {})) + selection.note(summary)
+                         + result["warning"])
     if best_flags:
         result["warning"] = (
             f"This proposal carries router flags {best_flags}: confirm_route will REFUSE unless called with "
@@ -3014,7 +3044,7 @@ def _planned_answer(path: Path, root: Any, nodes: list, origin: Any, output_dir:
                     frame: dict, detail: bool) -> dict:
     """``add_traces(dry_run=True)``: what the write would measure, and a picture with the tracks drawn in."""
     status = decoupling_copper.INCOMPLETE if copper and decoupling_copper.damaged(copper) else "complete"
-    answer = {"status": status, "dry_run": True, "added": 0, "would_add": len(nodes), "errors": [], **report, **copper, **frame}
+    answer = {**copper, "status": status, "dry_run": True, "added": 0, "would_add": len(nodes), "errors": [], **report, **frame}
     if not nodes:
         return answer
     try:
@@ -3052,7 +3082,7 @@ def build(mcp: MCPServer) -> list[str]:
         share; pin_tracks names what was taken and the points written. Refused: a pad name that names no
         pad or several, pads of different nets or on no net, a pad without proven copper at its point on
         the layer, a net class width that cannot be read. Which layer and way is free is not searched:
-        read copper_hits.
+        read copper_shorts, copper_counts and copper_summary.
 
         start and end are required in a segment spec.
         Defaults there: width_mm 0.25, layer "F.Cu", net none; the net class width is not read, so
@@ -3071,7 +3101,7 @@ def build(mcp: MCPServer) -> list[str]:
         the render_board_routing call (toolset diagnostics) that draws the area of the new tracks with
         1 mm round it, its arguments filled in.
 
-        dry_run=true writes nothing: the same answer with would_add, the copper_hits of the planned
+        dry_run=true writes nothing: the same answer with would_add, the copper fields of the planned
         tracks and picture (a PNG in output_dir, else in the temporary folder) of their area with the
         tracks outlined, pad names and the board-local grid. The KiCad net check of a write does not run.
 
@@ -3087,10 +3117,11 @@ def build(mcp: MCPServer) -> list[str]:
         corrected; the board file is never saved by KiCad. The check costs one kicad-cli DRC with
         zone refill per call that writes; if it fails or times out, the result is incomplete.
 
-        The new tracks are also measured against other nets' copper: copper_hits (per new track, by uuid; one record per
-        pair of items: short, clearance_fault or not_judged), copper_counts, zone_refill, copper_check and copper_summary. The result is incomplete when they name something or
-        the copper was not fully checked. At most 50 rows of copper_hits are listed; detail=true lists every one. Not checked: board edge clearance, keepouts, hole-to-hole, net ties, copper
-        graphics. check_copper=false skips this check, and the result is then incomplete: nothing was checked.
+        The new tracks are also measured against other nets' copper, and the answer leads with copper_shorts (new_item
+        is the new track's uuid), copper_summary and counts, with copper_check. detail=true adds copper_hits and
+        zone_refill; without it they are in the file copper_full_lists.path names. The result is incomplete when
+        something is found or the copper was not fully checked. Not checked: board edge clearance, keepouts,
+        hole-to-hole, net ties, copper graphics. check_copper=false skips this check, and the result is then incomplete: nothing was checked.
         """
         path = Path(pcb_path)
         if not path.is_file():
@@ -3194,7 +3225,7 @@ def build(mcp: MCPServer) -> list[str]:
                     return {"status": "error", "ok": False, "code": exc.code, "reason": str(exc)}
                 return _incomplete(f"traces added in memory but save failed: {exc}", added=added)
             try:
-                after = write_layer.load(path) if check_copper else None
+                after = write_layer.load(path)
             except Exception:  # noqa: BLE001 - the copper report then says so
                 after = None
             copper = decoupling_copper.of_change(path, unchanged, after, set(), check=check_copper, detail=detail)
@@ -3203,12 +3234,12 @@ def build(mcp: MCPServer) -> list[str]:
             check = net_propagation.check_written(path, written)
             if not check["ok"]:
                 reason = "; ".join(filter(None, (check["reason"], _unlocked(locked, skipped, report).get("reason"))))
-                return _incomplete(reason, added=added, errors=errors,
-                                   net_differences=check["net_differences"], **report, **copper, **frame, look=_track_edit.LOOK_NOTE,
-                                   picture_call=_picture_call(pcb_path, new, output_dir))
+                return {**copper, **_incomplete(reason, added=added, errors=errors,
+                                                net_differences=check["net_differences"], **report, **frame,
+                                                look=_track_edit.LOOK_NOTE, picture_call=_picture_call(pcb_path, new, output_dir))}
 
         status = decoupling_copper.INCOMPLETE if copper and decoupling_copper.damaged(copper) else "complete"
-        answer = {"status": status, "added": added, "errors": errors, **report, **copper, **frame,
+        answer = {**copper, "status": status, "added": added, "errors": errors, **report, **frame,
                   **({"look": _track_edit.LOOK_NOTE, "picture_call": _picture_call(pcb_path, new, output_dir)} if added else {})}
         return {**answer, **_unlocked(locked, skipped, answer)}
 
@@ -3329,7 +3360,7 @@ def build(mcp: MCPServer) -> list[str]:
                 "quality is inconsistent, especially on dense/high-speed/differential-pair "
                 "boards (see archived research notes). Call confirm_route with this revision_token to "
                 "actually apply it, then run verify_board on the board: only its PASS is a "
-                "verdict (a pcb_run_drc run is not the gate)." + BASELINE_NOTE
+                "verdict (a pcb_run_drc run is not the gate). " + HAND_WORK_NOTE + BASELINE_NOTE
             ),
         }
 
@@ -3344,6 +3375,9 @@ def build(mcp: MCPServer) -> list[str]:
         acknowledge_unmodeled_zone_risk: bool = False,
         java_path: str | None = None,
         config_id: str | None = None,
+        nets: list[str] | None = None,
+        skip_nets: list[str] | None = None,
+        route_poured_nets: bool = False,
     ) -> dict:
         """Diagnose-and-retry autorouting (archived backlog P4-03/P4-05): run the
         chosen autorouter, score the result against real `kicad-cli` DRC
@@ -3487,6 +3521,14 @@ def build(mcp: MCPServer) -> list[str]:
                 **zone_report,
             )
 
+        try:
+            route_selection.check_request(write_layer.load(path), nets, skip_nets)  # before any router runs
+        except Exception as exc:  # noqa: BLE001 - an unread net or a wrong request routes nothing
+            return _incomplete(f"nothing routed: {exc}")
+
+        def select(report: dict) -> route_selection.Selection:
+            return route_selection.select(write_layer.load(path), report, nets, skip_nets, route_poured_nets)
+
         constraints = _read_board_constraints(path)
 
         # Reached only when there's nothing to warn about (zone_report is
@@ -3532,6 +3574,7 @@ def build(mcp: MCPServer) -> list[str]:
                 manufacturer=manufacturer,
                 config_id=config_id,
                 bound=bound,
+                select=select,
             )
             if zone_obstacle_warning:
                 result.setdefault("zone_obstacle_warning", zone_obstacle_warning)
@@ -3553,9 +3596,13 @@ def build(mcp: MCPServer) -> list[str]:
                 other = _other_router("freerouting") if isinstance(exc, KicadPythonUnavailable) else ""
                 return _incomplete(f"KiCad's Specctra export failed: {exc}" + other, attempts=attempts)
             try:
-                drc_before = _drc_before_route(path, tmp_root / "before")
+                drc_before, report_before = _before_route(path, tmp_root / "before")
             except Exception as exc:  # noqa: BLE001 - without it no count can be told from the board's own
                 return _incomplete(f"DRC with refilled zones of the board before the route could not run, nothing routed: {exc}")
+            try:
+                selection = select(report_before)
+            except Exception as exc:  # noqa: BLE001 - a selection that cannot be made routes nothing
+                return _incomplete(f"nothing routed: {exc}")
 
             for attempt_index in range(1, max_attempts + 1):
                 if attempt_index == 1:
@@ -3591,9 +3638,14 @@ def build(mcp: MCPServer) -> list[str]:
                 if dropped := attempt["freerouting_log"].get("environment_dropped"):
                     head = {**head, "environment_dropped": dropped}  # also on the record of a later failure
                 trial_pcb = _trial_copy(Path(export["snapshot_pcb"]), attempt_dir / "trial")
+                # Freerouting routes every net; what it lays on a left-out one is not applied.
+                trace_specs = selection.keep(attempt["trace_specs"])
+                via_specs = selection.keep(attempt["via_specs"])
+                expected = selection.keep_keys(attempt["expected_copper"])
+                not_applied = (len(attempt["trace_specs"]) + len(attempt["via_specs"])
+                               - len(trace_specs) - len(via_specs))
                 try:
-                    _apply_specs(trial_pcb, attempt["trace_specs"], attempt["via_specs"],
-                                 expected_copper=attempt["expected_copper"])
+                    _apply_specs(trial_pcb, trace_specs, via_specs, expected_copper=expected)
                     drc_summary = _drc_summary(trial_pcb)
                     trial_status = write_layer.load_pcb(trial_pcb).routing_status()
                 except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
@@ -3601,8 +3653,9 @@ def build(mcp: MCPServer) -> list[str]:
                                      "code": getattr(exc, "code", None)})
                     break
 
-                diagnosis = _diagnose_routing(drc_summary, trial_status, constraints, attempt["freerouting_log"])
-                score = _route_score(drc_summary)
+                diagnosis = _diagnose_routing(drc_summary, selection.keep_status(trial_status), constraints,
+                                              attempt["freerouting_log"])
+                score = _route_score(selection.counted_open(drc_summary))
                 flags = _freerouting_flags(attempt)
                 record = {
                     **head,
@@ -3613,15 +3666,16 @@ def build(mcp: MCPServer) -> list[str]:
                     "drc_summary": {k: v for k, v in drc_summary.items() if k != "violations"},
                     "diagnosis": diagnosis,
                     "freerouting_log": attempt["freerouting_log"],
-                    "score": {"shorts": score[0], "unconnected": score[1], "violations": score[2]},
-                    "trace_count": len(attempt["trace_specs"]),
-                    "via_count": len(attempt["via_specs"]),
+                    "score": _score_report(score),
+                    "trace_count": len(trace_specs),
+                    "via_count": len(via_specs),
+                    **({"copper_of_left_out_nets_not_applied": not_applied} if not_applied else {}),
                 }
                 attempts.append(record)
 
                 if best is None or score < best["_score"]:
-                    best = {"_score": score, "trace_specs": attempt["trace_specs"], "via_specs": attempt["via_specs"],
-                            "expected_copper": attempt["expected_copper"], "router_flags": flags,
+                    best = {"_score": score, "trace_specs": trace_specs, "via_specs": via_specs,
+                            "expected_copper": expected, "router_flags": flags,
                             "lost_copper": attempt["lost_copper"],
                             "attempt": attempt_index}
 
@@ -3647,6 +3701,7 @@ def build(mcp: MCPServer) -> list[str]:
             "unrouted_nets_before": unrouted_before,
             "drc_before": drc_before,
             "best_attempt_drc_summary": best_record.get("drc_summary"),
+            "net_selection": selection.report,
             "zone_fill_note": ZONE_FILL_NOTE,
             **_comparison_note(attempts),
             "best_attempt_diagnosis": best_record.get("diagnosis"),
@@ -3659,10 +3714,12 @@ def build(mcp: MCPServer) -> list[str]:
                 "Autorouted output -- review before trusting, even the best-scoring attempt. "
                 "Call confirm_route with this revision_token to actually apply it, then run "
                 "verify_board on the board: only its PASS is a verdict (pcb_run_drc and the DRC "
-                "counts here are single runs, not the gate)." + BASELINE_NOTE
+                "counts here are single runs, not the gate). " + HAND_WORK_NOTE + BASELINE_NOTE
             ),
         }
-        result["warning"] = _open_note(path, best_record.get("drc_summary")) + result["warning"]
+        summary = best_record.get("drc_summary")
+        result["warning"] = (_open_note(path, selection.counted_open(summary or {})) + selection.note(summary)
+                             + result["warning"])
         if zone_obstacle_warning:
             result["zone_obstacle_warning"] = zone_obstacle_warning
         return result
@@ -3783,6 +3840,7 @@ def build(mcp: MCPServer) -> list[str]:
             "drc_after": drc_after,
             "zone_fill_note": ZONE_FILL_NOTE,
             "note": GATE_NOTE,
+            "hand_work": HAND_WORK_NOTE,
         }
         unmeasured = [f"{key}: {counts['reason']}" for key, counts in (("drc_before", drc_before), ("drc_after", drc_after))
                       if counts.get("status") == "incomplete"]
@@ -3845,14 +3903,17 @@ def build(mcp: MCPServer) -> list[str]:
         description=(
             "Add multiple traces to a PCB in one batch call -- never loop this one segment at a time. "
             + _PIN_TRACKS_RULE +
-            "The new tracks are measured against other nets' copper: copper_hits (per new track, one record per pair of items: short, clearance_fault or not_judged), copper_counts, zone_refill, "
-            "copper_check and copper_summary; status is incomplete when they name something or the copper was not fully checked. "
+            "The new tracks are measured against other nets' copper, and the answer leads with copper_shorts (new_item, net, item, item_net, "
+            "and item_id where the item has a uuid; the first 50 without detail=true), then copper_summary, copper_counts, zone_refill_count and copper_check; detail=true "
+            "adds copper_hits (per new track, one record per pair of items: short, clearance_fault or not_judged), zone_refill and every "
+            "reason, which without it are in the file copper_full_lists.path names. "
             "dry_run=true writes nothing and looks first: the same answer with would_add, and picture (a PNG in output_dir, else in the "
             "temporary folder) of the area with the planned tracks outlined, pad names and the board-local grid; the KiCad net check of a "
             "write does not run then. After a write, picture_call is the render_board_routing call (load_toolset diagnostics) that draws "
             "the area of the new tracks with 1 mm round it, its arguments filled in. "
             "Not checked: board edge clearance, keepouts, hole-to-hole, net ties, copper graphics, connectivity of the board. "
-            "check_copper=false skips this measurement (status incomplete: nothing was checked). At most 50 rows are listed; detail=true lists every one. "
+            "Keep check_copper on: KiCad gives a track that touches only another net's copper that net, so its DRC can show no short there. "
+            "check_copper=false skips this measurement (status incomplete: nothing was checked). "
             "Only a verify_board PASS may be reported as routed or done. "
             "locked=true writes them locked. "
             + _TRACE_FRAME_RULE + " " + write_layer.LOCK_SENTENCE
@@ -3889,7 +3950,8 @@ def build(mcp: MCPServer) -> list[str]:
             "Apply a previously-proposed autoroute (either backend) by its revision_token through "
             "kicad_tools. One kicad-cli DRC before and one after the write, each on a scratch copy with the "
             "zones refilled, give drc_before (the board's own findings) and drc_after: violation_count, "
-            "error_count, unconnected_count, short_count; at_least names lists KiCad cut off. No refill is "
+            "error_count, unconnected_count, short_count (with the copper whose file net differs from KiCad's; null "
+            "when not compared); at_least names lists KiCad cut off. No refill is "
             "written (zone_fill_note: run propose_zone_refill). If a run fails the status is incomplete and "
             "the route stays applied. " + net_propagation.FIGURES_SENTENCE + " With a net_warning in drc_after the "
             "status is incomplete. "
@@ -3926,7 +3988,20 @@ def build(mcp: MCPServer) -> list[str]:
             "`config_id` picks the fab's rule set by name (required for eurocircuits); config_id applies "
             "only with escalation='fab' on kicad_routing_tools; there a config_id the profile requires but is missing, "
             "an unknown config_id, or an unknown manufacturer, is refused as incomplete before any routing attempt. Call confirm_route "
-            "with the returned revision_token to apply it. With freerouting, a board saved during the "
+            "with the returned revision_token to apply it. "
+            "RUN TIME: one router run takes up to timeout_seconds (default 300), plus KiCad's DRC; there are up to "
+            "max_attempts runs, on kicad_routing_tools up to twice that. A client that stops waiting earlier (often "
+            "after 60 s) loses the answer and the revision_token, and nothing can ask for them later: before the call "
+            "raise the client's tool time limit above the whole run (Claude Code: MCP_TOOL_TIMEOUT, milliseconds), or "
+            "make the run small (max_attempts=1, nets). "
+            "NETS: nets routes only those, skip_nets all but those (not both; exact names, an unknown one is refused). "
+            "Left-out nets get no copper and do not count as the router's failures (verify_board still counts them). "
+            "By default a net with a filled pour and no open connection in KiCad's DRC is left to its pour, and one "
+            "with open connections goes to the router, their ends named (net_selection); route_poured_nets=True or nets "
+            "hand the router a poured net all the same; if that cannot be told the call is refused. "
+            "short_count is KiCad's shorting findings plus the copper whose file net differs from KiCad's, null when "
+            "that was not compared. "
+            "With freerouting, a board saved during the "
             "run is refused (code board_changed_during_routing, no proposal). The score only ranks "
             "attempts; it is not a verdict. Only a verify_board PASS on the confirmed board may be "
             "reported as routed or done."

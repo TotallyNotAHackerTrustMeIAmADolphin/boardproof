@@ -30,7 +30,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-from boardproof import output_detail, raw_geometry, write_layer
+from boardproof import output_detail, placement_quality, raw_geometry, write_layer
 from boardproof.copper_shorts import _pad_gap
 from boardproof.critical_nets import _arc_length
 from boardproof.track_jogs import _error, _key, _pt, _valid_number
@@ -549,6 +549,7 @@ def find_track_detours(
         status = "none_found" if measured else "nothing_checked"
     result: dict[str, Any] = {
         "status": status,
+        **({"option": placement_quality.MOVE_A_PART} if detours else {}),
         **output_detail.capped("detours", detours, detail, None),
         "unreadable": unreadable,
         "incomplete_reasons": reasons,

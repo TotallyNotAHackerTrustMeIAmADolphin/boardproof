@@ -22,6 +22,7 @@ PASSIVE_BOUND_MM = passive_distance.DEFAULT_MAX_DISTANCE_MM
 WORST = 3
 NAMES = 5  # pins named of those that have no capacitor on their net, or are not judged
 
+MOVE_A_PART = "Moving, turning or swapping a part is an option too, unless it is fixed."
 BEFORE_ROUTING = "Placement is cheaper to repair before routing than after."
 FULL_LIST = f"check_decoupling_placement (max_pad_gap_mm={CAP_BOUND_MM:g}; default {decoupling_check.MAX_PAD_GAP_MM:g}), check_passive_distance"
 LIMITS = (
