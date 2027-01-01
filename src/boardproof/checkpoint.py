@@ -770,8 +770,8 @@ def _check_kept_nets(source_pcb: Path, source_bytes: bytes, tmp: Path, saves: li
                                    "nothing was written", ok=False, code="nets_not_compared") from exc
     if found:
         raise Failed("error", f"KiCad changes the net of {len(found)} existing copper item(s) when it saves this board, so nothing was "
-                              f"written: {kept_nets.said(found)}. KiCad gives copper the net of the pads it touches. Move the pad or "
-                              "the copper apart, or give the copper that net yourself, then propose again",
+                              f"written: {kept_nets.said(found)}. KiCad gives copper the net of the copper and pads it touches. Move the "
+                              "pad or the copper apart, give the copper that net yourself, or leave out the new copper that touches it, then propose again",
                      ok=False, code="net_changed_by_save", net_changes={"count": len(found), "items": found[:_MAX_LISTED]})
 
 

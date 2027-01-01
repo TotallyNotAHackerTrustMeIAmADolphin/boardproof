@@ -105,7 +105,10 @@ def add_pads(after: Any, found: list[dict]) -> None:
         zones = [i for i in items.values() if i.kind == "zone" and i.net == change["new_net"]]
         own = by_uuid.get(_as_one(change["uuid"]), [])
         in_fill = any(via_contact.touching(zones, item) for item in own)
-        change["pad_note"] = f"no pad: it lies in the stored fill of net {change['new_net']!r}" if in_fill else failed
+        if change["kind"] in ROUTER_KINDS:
+            change["pad_note"] = f"no pad: it lies in the stored fill of net {change['new_net']!r}" if in_fill else failed
+        else:
+            change["pad_note"] = "not determined: the outline of a copper graphic is not read"
 
 
 def _net(name: str | None) -> str:
@@ -117,7 +120,8 @@ def said(found: list[dict]) -> str:
     rows = []
     for c in found[:_LISTED_IN_REASON]:
         cause = ", ".join(p["pad"] for p in c.get("pads", [])) or c.get("pad_note", "")
-        rows.append(f"{c['kind']} {c['uuid']}: {_net(c['old_net'])} -> {_net(c['new_net'])} ({cause})")
+        kind = c["kind"] if c["kind"] in ROUTER_KINDS else f"copper graphic {c['kind']}"
+        rows.append(f"{kind} {c['uuid']}: {_net(c['old_net'])} -> {_net(c['new_net'])} ({cause})")
     more = f"; and {len(found) - _LISTED_IN_REASON} more" if len(found) > _LISTED_IN_REASON else ""
     return "; ".join(rows) + more
 
