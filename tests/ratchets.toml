@@ -4014,6 +4014,14 @@ use = "fixture"
 note = "Issue 933: a test-local .kicad_dru under tmp_path (the tolerated exception of P2) with a rule of severity ignore, which the proposal refuses. The write layer has no .kicad_dru kind."
 
 [[test_kicad_write]]
+file = "test_part_move_933.py"
+function = "test_a_text_rule_of_severity_error_and_an_unread_project_are_not_clean"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "Issue 933: a test-local .kicad_dru under tmp_path (the tolerated exception of P2) with a text rule of severity error, which keeps the answer from being clean. The write layer has no .kicad_dru kind."
+
+[[test_kicad_write]]
 file = "test_library_toolset.py"
 function = "test_register_with_a_real_mode_on_the_table_posix"
 kind = "write_bytes"
