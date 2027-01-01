@@ -49,6 +49,8 @@ Do it before the first change, again before you say "tidy", and again after ever
 
 ## The steps, in order, each with its done condition
 
+A step that redraws tracks may move parts: when, which may not and in what order stands in `kicad-pcb`, item 3.
+
 1. **Freeze the start.** Read the function of every critical net in the schematic (sense pairs, load path, isolation barriers, crystal, clock). Read the rules (`pcb_get_design_rules`, `report_clearance_coverage`) and list net pairs no rule checks. Copy the board with its project file, rules, schematic and libraries. `pin_rule_baseline`, `verify_board`, `pcb_run_drc` (baseline). Do points 1-4 of the pass.
    Done: critical nets, unchecked pairs, baseline, counts, width table, spot list and region order are written down.
 2. **Sense and Kelvin lines** *(owner: first)*: close, short, few vias, tap at the measuring point, cross power or clock only at a right angle. `report_critical_nets`, `report_sense_pairs`; check again after every stage that lays copper nearby.
@@ -76,7 +78,7 @@ Do it before the first change, again before you say "tidy", and again after ever
 One stage, one goal (one bundle, net, cell or kind of defect), one commit. Never two DRC runs at once. Every stage starts from the last promoted revision.
 
 1. **Look**: render the region and follow a net pad to pad.
-2. **Plan** in coordinates from `query_board_window`, with asserted preconditions. Ask first whether moving a part removes the problem.
+2. **Plan** in coordinates from `query_board_window`, with asserted preconditions. Parts first (`kicad-pcb`, item 3).
 3. **Change through the tools** onto a new revision. A count mismatch stops the stage; never change `expected` to the count the tool reported.
 4. **Quick check**: unconnected items, `check_changed_copper` (any `violation`, `rule_dependent` or `incomplete` fails it), `find_copper_shorts`, `pcb_check_placement` if a part moved, project file unchanged, finder diffs.
 5. **Prove**: full DRC, then `compare_drc_results` against the baseline; `incomplete` proves nothing.
@@ -84,6 +86,6 @@ One stage, one goal (one bundle, net, cell or kind of defect), one commit. Never
 
 ## The mistakes that cost most
 
-Patching router leftovers piece by piece instead of re-laying a section; treating parts as fixed; taking DRC, a PASS or finder lists as a measure of looks; a board copied without its project file; reporting done without an image and the owner's view; guessing thermal spokes from geometry (`pcb_run_drc` reports them as `starved_thermal`).
+Patching router leftovers piece by piece instead of re-laying a section; treating parts as fixed (`kicad-pcb`, item 3); taking DRC, a PASS or finder lists as a measure of looks; a board copied without its project file; reporting done without an image and the owner's view; guessing thermal spokes from geometry (`pcb_run_drc` reports them as `starved_thermal`).
 
 Related: `kicad-pcb` (placement, routing, the checkpoint), `kicad-verification` (what each check proves), `kicad-manufacture` (fab limits).
