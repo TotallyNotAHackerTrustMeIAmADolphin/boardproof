@@ -391,7 +391,7 @@ def check_decoupling_placement(
 
     values = {raw_geometry.reference_of(node): fab_assembly.value_of(node) for node in nodes}
     not_fitted = {raw_geometry.reference_of(node) for node in nodes
-                  for attr in [node.find("attr")] if attr is not None and "dnp" in [str(v) for v in attr.values]}
+                  for c in node.children if c.name == "attr" and "dnp" in [str(v) for v in c.values]}
     served: dict[str, list[tuple[str, Any]]] = {}  # net -> the pads a bulk capacitor can belong to
     for ref, (_fp, pads) in by_ref.items():
         if _BULK_SERVED_REF.match(ref):
