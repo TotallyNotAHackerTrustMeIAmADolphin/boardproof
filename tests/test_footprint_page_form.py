@@ -14,7 +14,7 @@ import pytest
 from kicad_tools.schema.pcb import PCB
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import board_outline, footprint_flip, footprint_page_form, kicad_cli, placement_anchor, raw_geometry, schematic_import, write_layer
+from boardproof import board_outline, footprint_flip, footprint_page_form, kicad_cli, own_warnings, placement_anchor, pre_order_check, raw_geometry, schematic_import, verify_board, write_layer
 from tests import _kicad_oracle
 from tests._fixture_copy import copy_fixture
 from tests._self_check_helpers import corrupt_pcb_saves
@@ -312,3 +312,56 @@ def test_a_mounting_hole_footprint_with_a_dimension_is_refused_by_name(tmp_path)
     _local_part(pcb, True)
     proposal = _hole(pcb, "Local:Part")
     assert proposal["status"] != "proposed" and "(dimension ...)" in str(proposal), proposal
+
+
+# --- boards that exist already: verify_board and the pre-order check ----------------------------------------------------
+
+
+def _left_in_library_coordinates(tmp_path: Path, lib_id: str, monkeypatch: Any) -> Path:
+    """The board an import wrote before issue 939: the part's zone still holds the library's points."""
+    pcb = _project(tmp_path, ":".join(SHT4X))
+    with monkeypatch.context() as patch:
+        patch.setattr(footprint_page_form, "to_page", lambda node: None)
+        patch.setattr(footprint_page_form, "zone_problem", lambda *a: None)
+        path = _stock(SHT4X) if lib_id is None else lib_id
+        result = _tools()["place_footprints"](str(pcb), [{"reference": "U9", "library_id": str(path), "x": 10, "y": 10}])
+    assert result["placed_count"] == 1, result
+    root = write_layer.load(pcb)
+    write_layer.set_string(_named(root, "U9"), 0, ":".join(SHT4X))
+    write_layer.save(root, pcb)
+    return pcb
+
+
+def _row(section: dict) -> dict:
+    return next(r for r in section["kinds"] if r["kind"] == own_warnings.MISPLACED_ZONE)
+
+
+def test_the_warning_names_a_part_whose_keepout_lies_elsewhere(tmp_path, monkeypatch):
+    pcb = _left_in_library_coordinates(tmp_path, None, monkeypatch)
+    row = _row(own_warnings.read(pcb))
+    assert row["status"] == "read" and row["count"] == 1 and row["places"][0]["reference"] == "U9", row
+    assert "does not lie where" in row["places"][0]["where"]
+    result = verify_board.verify_board(pcb, parity="required")
+    assert _row(result["boardproof_warnings"])["count"] == 1
+    assert not any("U9" in str(r) or "keepout" in str(r) for r in result["incomplete_reasons"])
+    item = pre_order_check._board_gate(result, detail=False)
+    assert any("U9" in r for r in item["reasons"]), item["reasons"]
+
+
+def test_a_part_whose_library_cannot_be_read_is_not_checked_by_name(tmp_path, monkeypatch):
+    pcb = _left_in_library_coordinates(tmp_path, None, monkeypatch)
+    root = write_layer.load(pcb)
+    write_layer.set_string(_named(root, "U9"), 0, "Nowhere:Part")
+    write_layer.save(root, pcb)
+    row = _row(own_warnings.read(pcb))
+    assert row["status"] == "partly_read" and "count" not in row, row
+    assert row["unproven"][0]["reference"] == "U9" and "not checked" in row["unproven"][0]["reason"], row
+    assert row["reason"] == "the parts in unproven were not checked"
+    reasons = [r for _, r in pre_order_check._zone_parts({own_warnings.KEY: {"kinds": [row]}})]
+    assert any("not checked" in r and "U9" in r for r in reasons), reasons
+
+
+def test_the_pre_order_check_says_when_the_zones_were_not_read():
+    row = {"kind": own_warnings.MISPLACED_ZONE, "status": "not_read", "reason": "boom"}
+    [(state, reason)] = pre_order_check._zone_parts({own_warnings.KEY: {"kinds": [row]}})
+    assert state == "warnings" and "not checked (boom)" in reason

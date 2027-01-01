@@ -55,6 +55,19 @@ def _duplicate_tracks(board: _Board) -> tuple[list[dict], list[dict]]:
              **({"not_merged": d["not_merged"]} if "not_merged" in d else {})} for d in rows], []
 
 
+def _misplaced_zones(board: _Board) -> tuple[list[dict], list[dict]]:
+    from boardproof import footprint_page_form  # lazy: it is used by the modules that import verify_board
+
+    found = footprint_page_form.check_board(write_layer.load(board.path), board.path.parent)
+    places = [{**row, "where": f"{row['reference']} ({row['footprint']}): {row['reason']}"} for row in found["findings"]]
+    return places, found["not_checked"]
+
+
+MISPLACED_ZONE = "footprint_zone_against_library"
+# why a kind is partly_read; the default is the one of the two track kinds
+_UNPROVEN_REASON = {MISPLACED_ZONE: "the parts in unproven were not checked"}
+
+
 class Kind(NamedTuple):
     name: str
     tool: str
@@ -65,6 +78,9 @@ class Kind(NamedTuple):
 KINDS: tuple[Kind, ...] = (
     Kind("collinear_joint", "propose_track_cleanup", _collinear_joints, None),
     Kind("duplicate_track", "propose_track_cleanup", _duplicate_tracks, None),
+    # issue 939: "the tool" is verify_board itself, no other one lists these places
+    Kind(MISPLACED_ZONE, "verify_board", _misplaced_zones,
+         "a part's keepout or zone is not where its library footprint puts it, so it may not protect what it should"),
 )
 
 
@@ -77,7 +93,7 @@ def _row(board: _Board, kind: str, tool: str, reader: Callable, _consequence: st
         return {"kind": kind, "status": "read", "count": len(places), "places": places, "tool": tool}
     shown = {"count": len(places), "places": places} if places else {}
     return {"kind": kind, "status": "partly_read", **shown, "unproven": unproven,
-            "reason": "a pad whose copper cannot be judged may cover the place(s) in unproven", "tool": tool}
+            "reason": _UNPROVEN_REASON.get(kind, "a pad whose copper cannot be judged may cover the place(s) in unproven"), "tool": tool}
 
 
 def read(pcb_path: str | Path) -> dict[str, Any]:

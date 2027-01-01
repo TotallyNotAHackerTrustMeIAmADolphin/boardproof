@@ -51,7 +51,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from boardproof import (
-    bom_lcsc, checkpoint, copper_edge, decoupling_check, gate_state, kicad_cli, muted_checks, order_file_shift, order_report, order_tables, owner_report, pad_vias, part_review, polarity_check, raw_geometry, silk_minimums, title_block, write_layer,
+    bom_lcsc, checkpoint, copper_edge, decoupling_check, gate_state, kicad_cli, muted_checks, order_file_shift, order_report, order_tables, own_warnings, owner_report, pad_vias, part_review, polarity_check, raw_geometry, silk_minimums, title_block, write_layer,
 )
 from boardproof import verify_board as gate
 from boardproof.manufacturing_profiles import fab_measure
@@ -262,6 +262,30 @@ def _fail_places(result: dict[str, Any]) -> str:
     return "; ".join(out)
 
 
+def _zone_parts(result: dict[str, Any]) -> list[tuple[str, str]]:
+    """What ``verify_board``'s own warnings say of the footprints' zones (issue 939): a warning, never a blocker."""
+    section = result.get(own_warnings.KEY)
+    if section is None:  # the owner's report already says that the own checks did not run
+        return []
+    row = next((r for r in section.get("kinds") or [] if r.get("kind") == own_warnings.MISPLACED_ZONE), None)
+    if row is None or row.get("status") == "not_read":
+        why = "it did not run" if row is None else row.get("reason")
+        return [("warnings", Said(f"whether the footprints' keepouts and zones lie where their library footprints put them was not "
+                                  f"checked ({why})", owner="whether the parts' keepouts and zones lie where they belong was not checked",
+                                  kind=owner_report.NOT_KNOWN))]
+    parts = []
+    if places := row.get("places"):
+        named = owner_report._listed((p["where"] for p in places), 3)
+        parts.append(("warnings", Said(f"{len(places)} part(s) with a keepout or zone that differs from the library footprint: {named}",
+                                       owner=f"{len(places)} part(s) have a keepout or zone that is not where the library puts it: {named}",
+                                       kind=owner_report.OPEN)))
+    if unproven := row.get("unproven"):
+        named = owner_report._listed((p["reference"] for p in unproven), 5)
+        parts.append(("warnings", Said(f"keepouts and zones not checked for {len(unproven)} part(s): {named} ({unproven[0]['reason']})",
+                                       owner=f"the keepouts and zones of {named} were not checked", kind=owner_report.NOT_KNOWN)))
+    return parts
+
+
 def _board_gate(result: dict[str, Any], detail: bool) -> dict[str, Any]:
     verdict = result.get("verdict")
     shown = {"verdict": verdict, "verify_board": gate.shape_for_display(result, detail=detail)}
@@ -274,18 +298,19 @@ def _board_gate(result: dict[str, Any], detail: bool) -> dict[str, Any]:
         loosening = (result.get("rule_loosening") or {}).get("status")
         if loosening != "none_found":
             parts.append(("warnings", Said(f"rule loosening since the baseline: {loosening} (rule_loosening)", owner=f"whether the rules were loosened: {loosening}", kind=owner_report.MINOR if loosening == "loosened" else owner_report.NOT_KNOWN)))
-        return _judged(parts, **shown)
+        return _judged(parts + _zone_parts(result), **shown)
     if verdict == "FAIL":
         counts = {"unconnected item(s)": len(result.get("unconnected") or []), "violation(s)": len(result.get("violations") or []),
                   "net difference(s)": len(result.get("net_differences") or []),
                   "stored fill finding(s)": len((result.get("stored_fill") or {}).get("findings") or [])}
         named = ", ".join(f"{n} {what}" for what, n in counts.items() if n)
         return _item("findings", [Said(f"verify_board verdict FAIL: {named or 'see its lists'}", owner=f"the main board check failed: {named or 'see the answer'}", where=_fail_places(result)),
-                                  *(_tag("incomplete", r) for r in result.get("incomplete_reasons", []))], **shown)
+                                  *(_tag("incomplete", r) for r in result.get("incomplete_reasons", [])),
+                                  *(_tag(s, r) for s, r in _zone_parts(result))], **shown)
     if verdict == "INCOMPLETE":
         causes = result.get("incomplete_reasons") or []
         header = Said("verify_board verdict INCOMPLETE", owner="the main board check could not finish", kind=owner_report.HEADER if causes else None)
-        return _item("incomplete", [header, *causes], **shown)
+        return _item("incomplete", [header, *causes, *(_tag(s, r) for s, r in _zone_parts(result))], **shown)
     return _item("incomplete", [Said(f"verify_board gave no known verdict ({verdict!r})", owner=f"the main board check gave no known result ({verdict!r})")], **shown)
 
 
