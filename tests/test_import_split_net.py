@@ -450,3 +450,23 @@ def test_a_copper_drawing_at_a_masked_track_is_seen(rev: Path, layers: tuple) ->
                   _node("layers", *[write_layer.string(v) for v in layers]))
     why = copper_edge.DrawingContacts(root).node(track)
     assert why and why.startswith("not decided: the copper layer") == (layers == ("F.Mask",)), why
+
+
+@pytest.mark.parametrize("kind", ["segment", "arc"])
+def test_the_copper_reader_of_the_written_net_check_places_a_masked_track(rev: Path, kind: str) -> None:
+    from boardproof import changed_copper
+
+    _item_on(rev, kind, "aaaaaaaa-0928-4000-8000-000000000017", ("F.Cu", "F.Mask"))
+    items = changed_copper._read_items(write_layer.load(rev), [])[0]
+    item = items["aaaaaaaa-0928-4000-8000-000000000017"]
+    assert [shape[0] for shape in item.shapes] == ["F.Cu"]
+
+
+def test_the_joined_copper_reader_keeps_a_copper_drawing_with_a_mask_opening() -> None:
+    from boardproof import net_groups
+
+    drawing = _node("gr_line", _node("start", 1.0, 1.0), _node("end", 2.0, 1.0), _node("width", 0.2),
+                    _node("layers", write_layer.string("F.Cu"), write_layer.string("F.Mask")),
+                    _node("net", write_layer.string("GND")), _node("uuid", write_layer.string("aaaaaaaa-0928-4000-8000-000000000018")))
+    item = net_groups._track(drawing, set(), ["F.Cu", "B.Cu"])
+    assert item is not None and not item.shapes  # kept, its shape not read
