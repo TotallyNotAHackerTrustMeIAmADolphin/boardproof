@@ -10,7 +10,7 @@ import pytest
 from mcp.server.mcpserver import MCPServer
 from PIL import Image
 
-from boardproof import drc_limits, kicad_cli, track_edit, write_layer
+from boardproof import board_routing_view, drc_limits, kicad_cli, track_edit, write_layer
 from boardproof.toolsets import diagnostics, routing
 from tests import test_courtyard_pad_forms as forms
 
@@ -250,3 +250,46 @@ def test_the_answer_of_a_write_holds_the_call_that_draws_the_changed_area(tools,
     assert local == [16.9365, 11.4365, 20.0635, 17.0635]
     drawn = tools[call["tool"]](**call["arguments"])
     assert drawn["status"] == "ok" and drawn["images"][0]["region_mm"] == call["arguments"]["regions"][0]
+
+
+def test_the_dry_run_picture_says_how_many_pads_have_no_label(tools, tmp_path):
+    stacked = [_pad(n, (0, 0), (0.5, 0.5), "N1") for n in range(1, 31)]  # 30 names on one place: most find no room
+    pcb = _build(tmp_path / "b.kicad_pcb", _footprint("J1", (ORIGIN[0] + 30, ORIGIN[1] + 20), 0, *stacked))
+    spec = [{"from": [29, 20], "to": [31, 20], "net": "N1", "width_mm": 0.127}]
+    picture = tools["add_traces"](str(pcb), spec, dry_run=True, output_dir=str(tmp_path))["picture"]
+    assert picture["pads_without_label_count"] > 20 and picture["pads_without_label_truncated"] and len(picture["pads_without_label"]) == 20
+    full = tools["add_traces"](str(pcb), spec, dry_run=True, output_dir=str(tmp_path), detail=True)["picture"]
+    assert len(full["pads_without_label"]) == picture["pads_without_label_count"] and "pads_without_label_truncated" not in full
+
+
+def test_a_dry_run_picture_with_items_not_read_is_not_complete(tools, pcb, tmp_path, monkeypatch):
+    read = board_routing_view.read_board
+
+    def holed(root):
+        board = read(root)
+        board.not_read.append({"item": "x", "reason": "y"})
+        return board
+
+    monkeypatch.setattr(board_routing_view, "read_board", holed)
+    result = tools["add_traces"](str(pcb), FAN[:1], dry_run=True, output_dir=str(tmp_path))
+    assert result["status"] == "incomplete" and "could not be read" in result["picture_problem"], result
+
+
+def test_a_dry_run_picture_over_the_pixel_limit_is_not_drawn(tools, pcb, tmp_path, monkeypatch):
+    monkeypatch.setattr(board_routing_view, "MAX_PIXELS", 10)
+    result = tools["add_traces"](str(pcb), FAN[:1], dry_run=True, output_dir=str(tmp_path))
+    assert "too large" in result["picture_problem"] and "picture" not in result, result
+
+
+@pytest.mark.parametrize("arguments, words", [({"dry_run": "yes"}, "dry_run must be true or false"), ({"output_dir": ""}, "output_dir must be")])
+def test_a_wrong_dry_run_or_output_dir_writes_nothing(tools, pcb, arguments, words):
+    before = pcb.read_bytes()
+    result = tools["add_traces"](str(pcb), FAN[:1], **arguments)
+    assert result["code"] == "invalid_spec" and words in result["reason"] and pcb.read_bytes() == before, result
+
+
+def test_pictures_of_one_area_do_not_overwrite_each_other_and_the_default_folder_is_private(tools, pcb):
+    one = tools["add_traces"](str(pcb), [{"from": [1, 1], "to": [3, 2]}], dry_run=True)["picture"]["png"]
+    two = tools["add_traces"](str(pcb), [{"from": [1, 2], "to": [3, 1]}], dry_run=True)["picture"]["png"]
+    assert one != two and Path(one).parent == Path(two).parent
+    assert Path(one).parent.name.startswith("boardproof-pictures-") and Path(one).parent.stat().st_mode & 0o077 == 0

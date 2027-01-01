@@ -24,6 +24,7 @@ A token is read as a direct child only: a ``(backdrill ...)`` has ``(size)`` and
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import io
 import math
 import re
@@ -711,7 +712,7 @@ def changed_area(nodes: list[Any]) -> list[float]:
     return [round(x0 - _MARGIN_MM, 4), round(y0 - _MARGIN_MM, 4), round(x1 + _MARGIN_MM, 4), round(y1 + _MARGIN_MM, 4)]
 
 
-def planned_picture(path: Path, root: Any, nodes: list[Any], origin: Point, output_dir: str) -> dict[str, Any]:
+def planned_picture(path: Path, root: Any, nodes: list[Any], origin: Point, output_dir: str, detail: bool = False) -> dict[str, Any]:
     """The plan picture of the area of ``nodes``, track segments that stand in ``root`` and not in the file, outlined.
     Raises where it cannot be drawn or written. Items of the board that could not be read are in ``not_read``."""
     board = read_board(root)
@@ -721,13 +722,14 @@ def planned_picture(path: Path, root: Any, nodes: list[Any], origin: Point, outp
     if (box[2] - box[0]) * (box[3] - box[1]) * (dpi / 25.4) ** 2 > MAX_PIXELS:
         raise ValueError("the area of the planned tracks is too large for one picture")
     plan = _Plan(origin, None, [_track(node, table, board.layers) for node in nodes])
-    data, info = _picture(board, box, board.layers, dpi, False, {name: _colour(name) for name in board.layers}, False, plan)  # type: ignore[arg-type]
+    data, info = _picture(board, box, board.layers, dpi, False, {name: _colour(name) for name in board.layers}, detail, plan)  # type: ignore[arg-type]
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
-    target = out / f"{path.stem}-planned-{'-'.join(f'{v}' for v in box)}.png"
+    # the content in the name: another plan of the same area does not replace the picture an earlier answer names
+    target = out / f"{path.stem}-planned-{'-'.join(f'{v}' for v in box)}-{hashlib.sha256(data).hexdigest()[:8]}.png"
     target.write_bytes(data)
     return {"png": str(target), "region_mm": info["region_mm"], "region_local_mm": info["region_local_mm"],
-            "pads_without_label": info["pads_without_label"], "not_read": board.not_read}
+            **{key: value for key, value in info.items() if key.startswith("pads_without_label")}, "not_read": board.not_read}
 
 
 def _file_name(stem: str, box: Box, shown: Iterable[str], every: bool, net_names: bool, dpi: int, plan: bool = False) -> str:

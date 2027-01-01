@@ -322,6 +322,7 @@ as advisory noise, not acted on.
 from __future__ import annotations
 
 import copy
+import functools
 import glob
 import hashlib
 import os
@@ -2906,8 +2907,14 @@ def _trace_report(board: Any, before: set[int], specs: list[dict], skipped: list
     }
 
 
+@functools.cache
+def _own_picture_dir() -> str:
+    """One folder of this process in the temporary folder, readable by this user only (``mkdtemp``)."""
+    return tempfile.mkdtemp(prefix="boardproof-pictures-")
+
+
 def _picture_dir(output_dir: str | None) -> str:
-    return output_dir or str(Path(tempfile.gettempdir()) / "boardproof-pictures")
+    return output_dir or _own_picture_dir()
 
 
 def _picture_call(pcb_path: str, nodes: list, output_dir: str | None) -> dict:
@@ -2918,14 +2925,14 @@ def _picture_call(pcb_path: str, nodes: list, output_dir: str | None) -> dict:
 
 
 def _planned_answer(path: Path, root: Any, nodes: list, origin: Any, output_dir: str | None, report: dict, copper: dict,
-                    frame: dict) -> dict:
+                    frame: dict, detail: bool) -> dict:
     """``add_traces(dry_run=True)``: what the write would measure, and a picture with the tracks drawn in."""
     status = decoupling_copper.INCOMPLETE if copper and decoupling_copper.damaged(copper) else "complete"
     answer = {"status": status, "dry_run": True, "added": 0, "would_add": len(nodes), "errors": [], **report, **copper, **frame}
     if not nodes:
         return answer
     try:
-        answer["picture"] = board_routing_view.planned_picture(path, root, nodes, origin, _picture_dir(output_dir))
+        answer["picture"] = board_routing_view.planned_picture(path, root, nodes, origin, _picture_dir(output_dir), detail)
         problem = "items of the board could not be read and are missing in it" if answer["picture"]["not_read"] else None
     except Exception as exc:  # noqa: BLE001 - no picture is never a complete look
         problem = f"it could not be drawn: {type(exc).__name__}: {exc}"
@@ -3070,7 +3077,7 @@ def build(mcp: MCPServer) -> list[str]:
             if added:
                 copper = decoupling_copper.of_change(path, unchanged, board._sexp, set(), check=check_copper, detail=detail)
             origin = tuple(placement._outline_frame(board._sexp)[0]["origin_mm"])
-            return _planned_answer(path, board._sexp, new, origin, output_dir, report, copper, frame)
+            return _planned_answer(path, board._sexp, new, origin, output_dir, report, copper, frame, detail)
         if added:
             try:
                 write_layer.save_pcb(board, path)
