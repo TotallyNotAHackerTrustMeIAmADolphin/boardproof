@@ -200,9 +200,9 @@ def _local_part(pcb: Path, dimension: bool) -> None:
         scale = write_layer.load(_stock(("Symbol", "Smolhaj_Scale_0.1")))
         footprint.append(next(c for c in scale.children if not c.is_atom and c.name == "dimension"))
     write_layer.save(footprint, pretty / "Part.kicad_mod")
-    table = pcb.parent / "fp-lib-table"  # a library table is no KiCad design file: plain text
+    table = pcb.parent / "fp-lib-table"  # a library table is no KiCad design file: its bytes
     row = '(lib (name "Local") (type "KiCad") (uri "${KIPRJMOD}/Local.pretty") (options "") (descr ""))'
-    table.write_text(table.read_text(encoding="utf-8").rstrip().removesuffix(")") + f"  {row}\n)\n", encoding="utf-8")
+    write_layer.save_bytes((table.read_text(encoding="utf-8").rstrip().removesuffix(")") + f"  {row}\n)\n").encode(), table, verify=lambda written: None)
 
 
 def _named(root: Any, ref: str) -> Any:
