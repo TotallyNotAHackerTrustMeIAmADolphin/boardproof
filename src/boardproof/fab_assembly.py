@@ -169,7 +169,7 @@ def _bare_kind(footprint: Any, lib_id: str, marks: frozenset[str] = frozenset({"
         return "net tie"
     if len(pads) == 1 and len(pads[0]) > 1 and not str(pads[0][0]) and str(pads[0][1]) == "np_thru_hole":
         return "mounting hole"
-    # a hole with a plated, numbered or soldered pad can carry a fitted nut: only the board's own two marks say it does not
+    # a hole with a plated, numbered or soldered pad can carry a fitted nut: only the board's own marks (``marks``) say it does not
     numbers = {str(atoms[0]) for atoms in pads if atoms and str(atoms[0])}
     drilled = any(len(atoms) > 1 and str(atoms[1]) in ("thru_hole", "np_thru_hole") for atoms in pads)
     marked = marks <= _attributes(footprint)
