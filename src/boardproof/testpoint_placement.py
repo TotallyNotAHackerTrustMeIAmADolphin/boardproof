@@ -28,7 +28,7 @@ points through the write layer, refills, reloads and refuses (``write_not_verifi
 The search knows no silkscreen rule and not every other one, so a moved test point that a new error-level finding names is left
 out and the smaller batch is built and proven again from a fresh copy, with every check (issue 579).
 
-Test seam ``drc`` is a keyword of the Python confirm function only; the tool layer must not expose them.
+Test seam ``drc`` is a keyword of the Python confirm function only; the tool layer must not expose it.
 """
 
 from __future__ import annotations

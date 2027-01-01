@@ -58,6 +58,7 @@ from types import MappingProxyType
 import pytest
 
 from tests import _tool_registry
+from tests._hermetic_git import hermetic_env
 
 REPO = Path(__file__).resolve().parents[1]
 SRC = REPO / "src" / "boardproof"
@@ -3021,12 +3022,12 @@ _PLAIN_DECORATORS = frozenset({"dataclass", "cache", "lru_cache", "contextmanage
 
 
 def _module_level(body: list[ast.stmt]) -> list[ast.stmt]:
-    """The statements that run at module level: ``body`` and the blocks of its ``if``, ``try``, ``with`` and loops."""
+    """The statements that run at module level: ``body`` and the blocks of its ``if``, ``try``, ``with``, ``match`` and loops."""
     out: list[ast.stmt] = []
     for node in body:
-        if isinstance(node, (ast.If, ast.Try, ast.With, ast.For, ast.While)):
+        if isinstance(node, (ast.If, ast.Try, ast.TryStar, ast.With, ast.For, ast.While, ast.Match)):
             blocks = [getattr(node, name, []) for name in ("body", "orelse", "finalbody")]
-            blocks += [handler.body for handler in getattr(node, "handlers", [])]
+            blocks += [part.body for name in ("handlers", "cases") for part in getattr(node, name, [])]
             out.extend(inner for block in blocks for inner in _module_level(block))
         else:
             out.append(node)
@@ -3045,8 +3046,8 @@ def _defined(node: ast.stmt) -> list[str]:
 
 
 def unused_top_level_names(trees: Mapping[str, ast.Module], checked: tuple[str, ...]) -> list[str]:
-    """``file:name`` of each function, class or name assigned with ``=`` at module level (inside ``if``, ``try``, ``with``
-    and loops too) of a ``checked`` tree that no tree of ``trees`` uses outside that statement. A use is a read name, an
+    """``file:name`` of each function, class or name assigned with ``=`` at module level (inside ``if``, ``try``, ``with``,
+    ``match`` and loops too) of a ``checked`` tree that no tree of ``trees`` uses outside that statement. A use is a read name, an
     attribute, an imported name or a word of a string that is no docstring, so equal names hide each other, and a use in a
     file that is no tree (TOML, JSON, a shell script) is not seen. Not judged: dunders, ``pytest_`` hooks, and a definition
     with a decorator outside ``_PLAIN_DECORATORS``. It does not defend against evasion: a name built from strings,
@@ -3061,7 +3062,7 @@ def unused_top_level_names(trees: Mapping[str, ast.Module], checked: tuple[str, 
             continue
         for node in _module_level(tree.body):
             for name in _defined(node):
-                if name.startswith(("__", "pytest_")):
+                if name.startswith("pytest_") or (name.startswith("__") and name.endswith("__")):
                     continue
                 if not any(f != rel or not node.lineno <= line <= node.end_lineno for f, line in uses[name]):
                     unused.append(f"{rel}:{name}")
@@ -3080,11 +3081,23 @@ def test_unused_name_scan_names_only_what_nothing_uses() -> None:
             "if True:\n    NESTED = 1\n"
             "@dataclass(frozen=True)\nclass Row:\n    pass\n"
             "@functools.cache\ndef cached():\n    pass\n"
+            "@functools.lru_cache(maxsize=1)\ndef lru():\n    pass\n"
+            "@contextlib.contextmanager\ndef managed():\n    yield\n"
+            "def __private():\n    pass\n"
+            "try:\n    pass\nexcept ImportError:\n    IN_HANDLER = 1\n"
+            "try:\n    pass\nexcept* ValueError:\n    IN_STAR_HANDLER = 1\n"
+            "with x:\n    IN_WITH = 1\n"
+            "for i in x:\n    IN_FOR = 1\n"
+            "while x:\n    IN_WHILE = 1\n"
+            "match x:\n    case _:\n        IN_MATCH = 1\n"
         ),
         "tests/b.py": ast.parse("from a import USED\nNAMES = ['by_string']\nUNCHECKED = 1\n"),
     }
     assert unused_top_level_names(trees, ("src/",)) == [
-        f"src/a.py:{name}" for name in ("ALSO_PAIRED", "DEAD", "NESTED", "PAIRED", "Row", "cached", "dead_in_docstring", "recursive")
+        f"src/a.py:{name}" for name in (
+            "ALSO_PAIRED", "DEAD", "IN_FOR", "IN_HANDLER", "IN_MATCH", "IN_STAR_HANDLER", "IN_WHILE", "IN_WITH", "NESTED", "PAIRED", "Row",
+            "__private", "cached", "dead_in_docstring", "lru", "managed", "recursive",
+        )
     ]
 
 
@@ -3092,7 +3105,7 @@ def test_no_top_level_name_that_nothing_uses() -> None:
     root = SRC.parents[1]
     listed = subprocess.run(  # not the ignored files of one machine
         ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "src/*.py", "scripts/*.py", "evals/*.py", "tests/*.py"],
-        cwd=root, capture_output=True, text=True, encoding="utf-8", check=True,
+        cwd=root, capture_output=True, text=True, encoding="utf-8", check=True, env=hermetic_env(),
     ).stdout.split("\0")
     trees = {rel: ast.parse((root / rel).read_text(encoding="utf-8"), filename=rel) for rel in sorted(listed) if rel and (root / rel).is_file()}
     unused = unused_top_level_names(trees, ("src/", "scripts/"))
