@@ -14,7 +14,8 @@ from kicad_tools.sexp import parse_string
 from mcp.server.mcpserver import MCPServer
 
 from tests._fixture_copy import copy_fixture
-from boardproof import checkpoint, changed_copper, drc_summary, kicad_cli, net_propagation, via_edit, write_layer
+from boardproof import checkpoint, changed_copper, decoupling_copper, drc_summary, kicad_cli, net_propagation, via_edit, write_layer
+from boardproof.routers import kicad_placer_tools
 from boardproof.toolsets import placement, routing, verification
 
 BASE = Path(__file__).parent / "fixtures" / "verify_pass_base" / "verify_pass_base.kicad_pcb"
@@ -148,3 +149,32 @@ def test_the_via_edit_refusal_names_the_via_and_the_pad(tmp_path: Path) -> None:
 def test_the_refusal_text_says_when_nothing_is_found(tmp_path: Path) -> None:
     root = write_layer.load(_board(tmp_path))
     assert net_propagation.stands_against(root, ["nothing"]) == "no copper of another net was found at these items"
+
+
+def test_a_confirmed_optimization_with_a_difference_is_incomplete(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pcb = _pad_on_via(tmp_path)
+    monkeypatch.setattr(decoupling_copper, "damaged", lambda _out: False)  # only drc_after may make the answer incomplete
+    # The placer subprocess replaced: it moves D1 by 1 um (page mm), so nothing else is damaged; R1 keeps its pad on the via.
+    monkeypatch.setattr(kicad_placer_tools, "placer_problem", lambda: None)
+    monkeypatch.setattr(kicad_placer_tools, "run_place_simple",
+                        lambda _t, run_dir, _r, **_k: {"output_pcb": str(run_dir / "placed.kicad_pcb"), "elapsed_s": 0, "exit_code": 0, "report": {}})
+    monkeypatch.setattr(kicad_placer_tools, "placement_delta", lambda *_a, **_k: {"D1": (156.001, 87.5, 0.0)})
+    proposal = _tool(placement, "propose_placement_optimization")(str(pcb))
+    assert "revision_token" in proposal, proposal
+    done = _tool(placement, "confirm_placement_optimization")(proposal["revision_token"])
+    assert done["status"] == "incomplete", done
+    assert "net_warning" in done["drc_after"] and "drc_after" in done["reason"], done
+
+
+def test_a_failed_saving_run_gives_no_counts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*_a: Any, **_k: Any) -> dict:
+        raise kicad_cli.KicadCliError("the refill failed")
+
+    monkeypatch.setattr(kicad_cli, "refill_and_save", broken)  # run_drc stays real: it must not stand in
+    counts = routing._drc_of_board(_pad_on_via(tmp_path))
+    assert counts["status"] == "incomplete" and "the refill failed" in counts["reason"], counts
+    assert "error_count" not in counts
+
+
+def test_the_comparison_says_that_copper_shapes_are_not_read_as_touching(tmp_path: Path) -> None:
+    assert "touched_by does not list copper shapes" in net_propagation.board_check(_pad_on_via(tmp_path))["compared"]

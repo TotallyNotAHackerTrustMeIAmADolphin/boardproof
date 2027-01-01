@@ -1756,7 +1756,8 @@ def build(mcp: MCPServer) -> list[str]:
                                              check=check_copper, detail=detail)
         drc_after = _drc_counts(path, after_root)
         damaged = decoupling_copper.damaged(copper) or "net_warning" in drc_after
-        return {"status": decoupling_copper.INCOMPLETE if damaged else "confirmed", **copper,
+        why = {"reason": f"drc_after: {drc_after['net_warning']}"} if "net_warning" in drc_after else {}
+        return {"status": decoupling_copper.INCOMPLETE if damaged else "confirmed", **why, **copper,
                 "applied": list(proposed.keys()), **collision, "drc_before": drc_before,
                 "drc_after": drc_after, "note": GATE_NOTE, **fields}
 

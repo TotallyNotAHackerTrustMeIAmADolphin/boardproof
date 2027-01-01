@@ -220,7 +220,7 @@ def with_net_check(result: dict, before: Any, written: str | Path) -> dict:
 
 FIRST_ITEMS = 5
 COMPARED = ("the net of every track, arc, via and top-level copper shape (pads and zones keep their net in KiCad, "
-            "copper inside a footprint is not compared)")
+            "copper inside a footprint is not compared); touched_by does not list copper shapes")
 
 
 # Tool-text sentence for the tools whose drc_before / drc_after carry the comparison (issue 927).
