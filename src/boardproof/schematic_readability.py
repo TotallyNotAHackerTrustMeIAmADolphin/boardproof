@@ -748,16 +748,16 @@ _KINDS_OF = {
 def _engine(root: Any, name: str, margin: float | None, use_keys: tuple[Any, ...]) -> tuple[list[Violation], list[str], dict[str, int]]:
     """Overlaps and off-page items of one sheet from the engine of ``find_overlaps``: violations, why it is not measured whole,
     and what is drawn and left out by design."""
-    from boardproof import sheet_overlaps as so
+    from boardproof import sheet_editing, sheet_overlaps as so
 
     found, skipped = so._findings(name, root, margin, True, every_field=True, use_keys=use_keys)
     left, unjudged = so._unread(root)
     refs: dict[str, str] = {}
     for node in [*root.find_children("symbol"), *root.find_children("sheet")]:
-        uuid, props = node.find("uuid"), _properties(node)
+        uuid, props = sheet_editing._uuid(node), _properties(node)
         held = next((props[k] for k in ("Reference", "Sheetname", "Sheet name") if k in props), None)
-        if uuid is not None and held is not None:
-            refs[_str(uuid)] = _prop_text(held)
+        if uuid and held is not None:
+            refs[uuid] = _prop_text(held)
 
     def called(item: dict[str, Any]) -> tuple[str, str]:
         """(how a message names the item, the reference it belongs to or "")."""
