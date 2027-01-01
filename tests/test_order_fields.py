@@ -300,6 +300,12 @@ def test_unannotated_parts_are_not_one_part_and_a_sheet_no_project_holds_says_it
     assert "order_field_check_incomplete" in done, done
 
 
-@pytest.mark.parametrize("name", ["LCSC_PN", "MFR_PN", "Manufacturer_PN"])
-def test_the_export_still_reads_its_own_names(name) -> None:
-    assert field_check.order_value({name: "C1"}, field_check.ORDER_NUMBER_NAMES if name == "LCSC_PN" else field_check.MAKER_NUMBER_NAMES) == "C1"
+def test_the_export_still_reads_its_own_names(tmp_path, tools) -> None:
+    copy_fixture(GOLDEN, tmp_path / "p", ignore=shutil.ignore_patterns("manufacturing"))
+    sch = tmp_path / "p" / "golden_attiny1616_board.kicad_sch"
+    assert tools["set_properties"](str(sch), [{"reference": "R1", "set": {"LCSC_PN": "C25905", "MFR_PN": "AAA"}},
+                                              {"reference": "C1", "set": {"Manufacturer_PN": "BBB"}}])["ok"] is True
+    result = manufacturing.export_manufacturing_package(sch.with_suffix(".kicad_pcb"), tmp_path / "out")
+    with open(result["bom"], newline="", encoding="utf-8") as fh:
+        rows = {ref: row for row in csv.DictReader(fh) for ref in row["Designator"].split(",")}
+    assert (rows["R1"]["LCSC Part #"], rows["R1"]["MPN"], rows["C1"]["MPN"]) == ("C25905", "AAA", "BBB")
