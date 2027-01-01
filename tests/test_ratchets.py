@@ -3090,13 +3090,20 @@ def test_unused_name_scan_names_only_what_nothing_uses() -> None:
             "for i in x:\n    IN_FOR = 1\n"
             "while x:\n    IN_WHILE = 1\n"
             "match x:\n    case _:\n        IN_MATCH = 1\n"
+            "if x:\n    pass\nelse:\n    IN_ELSE = 1\n"
+            "try:\n    pass\nfinally:\n    IN_FINALLY = 1\n"
+            "if x:\n    if x:\n        DEEP = 1\n"
+            "ANNOTATED: int = 1\n"
+            "async def awaited():\n    pass\n"
+            "pytest_plugins = 1\n"
         ),
         "tests/b.py": ast.parse("from a import USED\nNAMES = ['by_string']\nUNCHECKED = 1\n"),
     }
     assert unused_top_level_names(trees, ("src/",)) == [
         f"src/a.py:{name}" for name in (
-            "ALSO_PAIRED", "DEAD", "IN_FOR", "IN_HANDLER", "IN_MATCH", "IN_STAR_HANDLER", "IN_WHILE", "IN_WITH", "NESTED", "PAIRED", "Row",
-            "__private", "cached", "dead_in_docstring", "lru", "managed", "recursive",
+            "ALSO_PAIRED", "ANNOTATED", "DEAD", "DEEP", "IN_ELSE", "IN_FINALLY", "IN_FOR", "IN_HANDLER", "IN_MATCH", "IN_STAR_HANDLER",
+            "IN_WHILE", "IN_WITH", "NESTED", "PAIRED", "Row", "__private", "awaited", "cached", "dead_in_docstring", "lru", "managed",
+            "recursive",
         )
     ]
 
