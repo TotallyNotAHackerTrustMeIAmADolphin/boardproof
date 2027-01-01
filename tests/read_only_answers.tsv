@@ -10,7 +10,7 @@ check_net_voltage_limits	none_found or equal	nothing: unknown pins, parts_not_in
 check_passive_distance	none_found or all_checked_within_bound	nothing: not_measured, unknown_patterns, unknown_power_nets in coverage_gaps	code
 check_project	no_findings true	nothing: as sch_run_erc; false with a lowered check (782)	measured
 check_project_portability	status ok	nothing: not_checked names the global tables; a folder with no table is incomplete (836)	measured
-check_schematic_readability	passed true	nothing: not_measured names what was not read or compared and passed is then false; not_checked names what no rule looks at	measured
+check_schematic_readability	passed true	nothing: not_measured names what could not be judged and passed is then false; not_checked and not_compared name what no rule looks at	measured
 check_schematic_style	no_findings or findings []	nothing: not_measured; names further top-level sheets as not read	measured
 check_symbol_fields	no_findings or findings []	nothing: reads the further top-level sheets; one not read makes it incomplete and is named	measured
 check_symbol_flag_parity	none_found or equal	nothing: compares the further top-level sheets too; one not read makes it incomplete and is named	measured

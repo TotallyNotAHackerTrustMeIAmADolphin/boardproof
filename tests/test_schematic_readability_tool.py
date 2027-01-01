@@ -132,37 +132,25 @@ def test_a_project_not_read_whole_passes_no_sheet(monkeypatch, check: str) -> No
     assert out["not_measured"] == [{"sheet": "", "reason": "a sheet is left out"}]
 
 
-def test_a_text_variable_in_a_free_text_and_a_field_on_another_item_are_gaps() -> None:
+def test_a_text_variable_and_a_field_on_another_item_are_gaps() -> None:
     root = clean_sheet()
-    assert sr._gaps(root) == []
-    field = prop(symbol(root, "R1"), "Value")
-    wire = root.find("wire")
-    wire.children.append(field)  # a visible field on an item that is neither symbol nor sheet
-    assert any("field of a wire" in why for why in sr._gaps(root))
+    assert sr.check_sheet(root, name="s").not_measured == ()
+    root.find("wire").children.append(copy.deepcopy(prop(symbol(root, "R1"), "Value")))
+    assert any("field_not_placed wire" in why for why in sr.check_sheet(root, name="s").not_measured)
     root = clean_sheet()
-    named = next(n for n in root.children if not n.is_atom and n.name in ("text", "label", "global_label", "hierarchical_label"))
-    write_layer.set_string(named, 0, "rev ${REVISION}")
-    assert any("text variable" in why for why in sr._gaps(root))
+    write_layer.set_string(root.find("label"), 0, "rev ${REVISION}")
+    assert any("drawn_text_unknown" in why for why in sr.check_sheet(root, name="s").not_measured)
 
 
-def test_a_turned_parts_field_is_boxed_as_drawn_and_every_visible_field_is_graded() -> None:
+def test_a_title_across_a_part_and_a_text_off_the_page_do_not_pass() -> None:
     root = clean_sheet()
-    part = symbol(root, "R1")
-    write_layer.set_number(part.find("at"), 2, 90)
-    value = prop(part, "Value")
-    write_layer.set_number(value.find("at"), 2, 0)
-    box = next(t.box for t in sr._read_sheet(root, "s").texts if t.owner == "R1" and t.name == "Value")
-    assert box[3] - box[1] > box[2] - box[0]  # stored angle 0 on a part turned by 90 is drawn vertical
-    for name in ("Footprint", "Datasheet", "Description"):
-        root = clean_sheet()
-        field = copy.deepcopy(prop(symbol(root, "R1"), "Datasheet"))
-        write_layer.set_string(field, 0, name)
-        symbol(root, "R1").children[:] = [c for c in symbol(root, "R1").children
-                                          if c.is_atom or c.name != "property" or c.values[0] != name]
-        symbol(root, "R1").append(field)
-        write_layer.set_string(field, 1, "x")
-        field.children[:] = [c for c in field.children if c.is_atom or c.name != "hide"]
-        effects = field.find("effects")
-        if effects is not None:
-            effects.children[:] = [c for c in effects.children if c.is_atom or c.name != "hide"]
-        assert any(t.name == name for t in sr._read_sheet(root, "s").texts), name
+    title = copy.deepcopy(root.find("label"))
+    title.name = "text"
+    at = symbol(root, "R1").find("at").values
+    for number in (0, 1):
+        write_layer.set_number(title.find("at"), number, at[number])
+    root.append(title)
+    assert any("on top of R1" in v.message for v in sr.check_sheet(root, name="s").violations)
+    write_layer.set_number(title.find("at"), 0, 900.0)
+    report = sr.check_sheet(root, name="s")
+    assert {v.rule for v in report.violations} == {"outside_page"} and not report.passed

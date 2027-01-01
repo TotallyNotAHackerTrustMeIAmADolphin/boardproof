@@ -6135,14 +6135,15 @@ def build(mcp: MCPServer) -> list[str]:
         step of drawing; ERC does not answer this. sch_path: any sheet of the project; root_sch: the root sheet,
         optional when sch_path is the root or the only .kicad_pro of its folder names it. detail: true lists every finding.
 
-        Errors (severity error, in counts; they make passed false): symbol_overlap, text_overlap (text boxes are estimates),
+        Errors (severity error, in counts; they make passed false): symbol_overlap, text_overlap and outside_page, as
+        find_overlaps finds them (text boxes are estimates),
         wire_not_orthogonal, wire_off_grid (1.27 mm), net_unlabelled_between_blocks (a long net with no label),
         value_not_visible, model_name_not_visible. One warning (does not change passed, fix it too): label_only_wiring (most
         connected pins are joined by a label and no wire, many to a near pin: draw the wires).
 
-        status incomplete and passed false as soon as anything cannot be read or is not compared (not_measured: a missing or
-        unreadable sheet, a text variable, a text box, table or image, an unknown item). not_checked names what no rule looks
-        at: a passed answer is not a good drawing, so also open a render (render_region). Says nothing about ERC, the netlist
+        status incomplete and passed false when something should have been judged and could not (not_measured: a missing or
+        unreadable sheet, a text variable, a text box, table or image, an unknown item). not_checked and not_compared name
+        what no rule looks at: a passed answer is not a good drawing, so also open a render (render_region). Says nothing about ERC, the netlist
         or a board (only verify_board gives a verdict on a board). Writes nothing.
         Refusals: file_not_found, root_not_found, parent_not_in_tree, sheet_tree_incomplete.
         """

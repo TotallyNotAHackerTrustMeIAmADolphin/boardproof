@@ -11,22 +11,9 @@ checked-in sheet has a mirrored symbol at 90 or 270 degrees, so that one case is
 
 The rules (``RULES``), each reported per offender with its sheet, a position and a fix:
 
-``symbol_overlap``
-    The bodies of two placed symbols (or sheet symbols) overlap by more than ``OVERLAP_MM`` in
-    both axes. A body is the symbol's own graphics plus the inner end of each pin for the placed
-    unit and body style, so pin stubs that meet at a shared wire end are not an overlap. Power
-    symbols are skipped (a power symbol sits on a pin by design).
-``text_overlap``
-    Two visible texts (symbol properties, net labels, free text) overlap, or a visible property
-    text lies inside the body of another symbol. Text boxes are *estimates*: width is
-    the sum of a per-character advance measured from the drawn text (``_ADVANCE``, issue 225, kicad-cli
-    10.0.7 svg ``textLength``; markup such as ``{slash}`` and ``~{x}`` is resolved first, see
-    ``_text_width``), height is ``size`` per line (every visible property, also Footprint, Datasheet and Description; a symbol's property is boxed as
-    KiCad draws it on a turned or mirrored symbol, ``sheet_property_arrange.drawn_box``, as ``find_overlaps`` does); a pair is
-    reported only when the boxes overlap by more than ``TEXT_OVERLAP_MM`` in both axes, so a
-    near miss is not reported. Since issue 225 the width is the drawn width instead of the earlier flat 0.6 of the size per
-    character, which was shorter than the drawn text and kept this check quiet: it now reports the pairs that really
-    collide in the render and more of them.
+``symbol_overlap``, ``text_overlap``, ``outside_page``
+    Taken from the engine of ``find_overlaps`` (``sheet_overlaps``, issue 923: one engine, no second list): bodies on bodies; texts on texts, bodies, wires, pin texts and their own symbol's lines; items past the frame or the page.
+    What that engine does not read makes the sheet ``not_measured``; what it leaves out by design is named in ``not_compared``.
 ``wire_not_orthogonal``
     A wire is neither horizontal nor vertical.
 ``wire_off_grid``
@@ -76,6 +63,7 @@ Box = tuple[float, float, float, float]  # x0, y0, x1, y1 with x0 <= x1, y0 <= y
 RULES = (
     "symbol_overlap",
     "text_overlap",
+    "outside_page",
     "wire_not_orthogonal",
     "wire_off_grid",
     "net_unlabelled_between_blocks",
@@ -89,8 +77,8 @@ LABEL_MIN_PINS = 10
 LABEL_SHARE = 0.8
 LABEL_NEAR_SHARE = 0.4
 NOT_CHECKED = (
-    "pin names and numbers, texts inside a library symbol and sheet pin names (find_overlaps reads pin texts)",
-    "graphic lines and shapes, buses and no-connect markers",
+    "a wire across a part or through a pin, and how pins are wired: find_overlaps lists them",
+    "what no rule compares: graphic lines and shapes, buses, no-connect markers, texts inside a library symbol, sheet pin names (not_compared counts what a sheet holds)",
     "whether a block follows its data sheet, signal flow, supply on top and ground at the bottom: look at a render",
     "text boxes are estimates: a near miss is not reported",
 )
@@ -132,7 +120,7 @@ _DEFAULT_ADVANCE = 1.0
 _ESCAPES = {"{slash}": "/", "{dblquote}": "\"", "{quote}": "'", "{lt}": "<", "{gt}": ">", "{backslash}": "\\", "{bar}": "|",
             "{comma}": ",", "{colon}": ":", "{brace}": "{", "{dollar}": "$", "{space}": " ", "{tab}": "\t"}
 _SCRIPT_SCALE = 0.8
-# find_overlaps and check_schematic_style leave these out by default; this checker grades every visible property
+# find_overlaps and check_schematic_style leave these out by default
 _QUIET_PROPERTIES = ("Footprint", "Datasheet", "Description")
 _MODEL_NAME_PROPERTIES = ("Sim.Name", "Spice_Model")
 
@@ -168,6 +156,7 @@ class SheetReport:
     warnings: tuple[Violation, ...] = ()
     not_measured: tuple[str, ...] = ()  # why the sheet is not judged whole
     measured: dict[str, Any] = field(default_factory=dict)  # the figures behind the warning
+    not_compared: dict[str, int] = field(default_factory=dict)  # drawn and left out by design: name and number
 
     @property
     def passed(self) -> bool:
@@ -188,6 +177,7 @@ class SheetReport:
             "warnings": [v.as_dict() for v in self.warnings],
             "not_measured": list(self.not_measured),
             "measured": self.measured,
+            "not_compared": self.not_compared,
         }
 
 
@@ -545,7 +535,6 @@ class _Sheet:
     owners: list[int] = field(default_factory=list)  # per pin: which placed symbol or sheet symbol holds it
     names: list[tuple[str, Point]] = field(default_factory=list)  # label text and anchor
     bus_entries: list[Point] = field(default_factory=list)
-    gaps: list[str] = field(default_factory=list)
 
 
 def _properties(symbol: Any) -> dict[str, Any]:
@@ -570,8 +559,6 @@ def _prop_text(prop: Any) -> str:
 def _read_sheet(root: Any, name: str) -> _Sheet:
     if getattr(root, "name", None) != "kicad_sch":
         raise ReadabilityError(f"not a kicad_sch root: {getattr(root, 'name', root)!r}")
-    from boardproof.sheet_property_arrange import drawn_box
-
     sheet = _Sheet(name=name)
     libs: dict[str, Any] = {}
     lib_node = root.find("lib_symbols")
@@ -600,16 +587,17 @@ def _read_sheet(root: Any, name: str) -> _Sheet:
         power = shape.power or lib_id.startswith("power:") or ref.startswith("#")
         box = _bbox(_place(p, (at[0], at[1]), at[2], mirror) for p in shape.graphics)
         sheet.bodies.append(_Body(ref, lib_id, box, (at[0], at[1]), power))
-        if box is None and not power:
-            sheet.gaps.append(f"{where}: its library symbol draws nothing that can be compared")
         for number, local in shape.pins:
             sheet.pins.append((ref, number, _place(local, (at[0], at[1]), at[2], mirror), power))
             sheet.owners.append(len(sheet.bodies) - 1)
         for pname, prop in props.items():
-            if not _prop_visible(prop) or not _prop_text(prop).strip():
+            if pname in _QUIET_PROPERTIES or not _prop_visible(prop) or not _prop_text(prop).strip():
                 continue
             p_at = _at(prop, f"{where} property {pname}")
-            sheet.texts.append(_Text("property", ref, _prop_text(prop), drawn_box(symbol, prop, _prop_text(prop)),
+            effects = prop.find("effects")
+            h, v = _justify(effects)
+            sheet.texts.append(_Text("property", ref, _prop_text(prop),
+                                     _text_box(_prop_text(prop), p_at, _font_size(effects), h, v),
                                      (p_at[0], p_at[1]), pname))
         if not power:
             _check_value(sheet, ref or lib_id, at, props)
@@ -657,30 +645,7 @@ def _read_sheet(root: Any, name: str) -> _Sheet:
         x, y, _ = _at(entry, "bus entry")
         dx, dy = _pair(entry, "size", "bus entry")
         sheet.bus_entries += [(x, y), (x + dx, y + dy)]
-    sheet.gaps += _gaps(root)
     return sheet
-
-
-def _gaps(root: Any) -> list[str]:
-    """What is drawn on the sheet and no rule can judge: unknown is never clean (issue 923)."""
-    from boardproof import sheet_overlaps as so
-
-    out: Counter[str] = Counter()
-    for node in root.children:
-        if node.is_atom or node.name in so._READ_OR_UNDRAWN or (node.name in so._LEFT_OUT and node.name not in _NOT_COMPARED_NODES):
-            continue
-        out[f"{node.name} is not compared"] += 1
-    for owner, prop in so._fields(root):
-        shown = _prop_visible(prop) and len(_atoms(prop)) > 1 and _prop_text(prop).strip()
-        if shown and owner.name not in ("symbol", "sheet"):
-            out[f"a visible field of a {owner.name} has no measured place"] += 1
-        elif shown and ("${" in _prop_text(prop) or _yes(prop, "show_name")):
-            out["a field is drawn with a text variable or its name, whose width is not known"] += 1
-    for tag in ("text", "label", "global_label", "hierarchical_label"):
-        for node in root.find_children(tag):
-            if "${" in _str(node):
-                out["a text holds a text variable, whose width is not known"] += 1
-    return [f"{reason} ({count})" for reason, count in sorted(out.items())]
 
 
 def _read_sheet_symbol(sheet: _Sheet, node: Any) -> None:
@@ -772,61 +737,65 @@ def _rule_wires(sheet: _Sheet, grid: float) -> list[Violation]:
     return out
 
 
-def _rule_symbol_overlap(sheet: _Sheet) -> list[Violation]:
-    out: list[Violation] = []
-    bodies = [b for b in sheet.bodies if b.box is not None and not b.power]
-    for i, first in enumerate(bodies):
-        for second in bodies[i + 1:]:
-            assert first.box is not None and second.box is not None
-            if _overlaps(first.box, second.box, OVERLAP_MM):
-                px, py = _penetration(first.box, second.box)
-                out.append(Violation(
-                    "symbol_overlap",
-                    f"{first.ref or first.lib_id} and {second.ref or second.lib_id} overlap by "
-                    f"{_fmt(px)} x {_fmt(py)} mm near {_at_text(second.at)}; move one of them "
-                    f"apart (their bodies are {_fmt_box(first.box)} and {_fmt_box(second.box)})",
-                    sheet.name, second.at, (first.ref, second.ref)))
-    return out
+# which engine kinds (``sheet_overlaps``) each overlap rule is made of; text_hidden_behind_symbol repeats text_symbol
+_KINDS_OF = {
+    "symbol_symbol": "symbol_overlap", "text_text": "text_overlap", "text_symbol": "text_overlap",
+    "text_wire": "text_overlap", "label_over_own_symbol": "text_overlap", "text_over_pin_text": "text_overlap",
+    "text_over_own_graphics": "text_overlap", "outside_page": "outside_page",
+}
 
 
-def _fmt_box(box: Box) -> str:
-    return f"[{_fmt(box[0])},{_fmt(box[1])} .. {_fmt(box[2])},{_fmt(box[3])}]"
+def _engine(root: Any, name: str, margin: float | None, use_keys: tuple[Any, ...]) -> tuple[list[Violation], list[str], dict[str, int]]:
+    """Overlaps and off-page items of one sheet from the engine of ``find_overlaps``: violations, why it is not measured whole,
+    and what is drawn and left out by design."""
+    from boardproof import sheet_overlaps as so
 
+    found, skipped = so._findings(name, root, margin, True, every_field=True, use_keys=use_keys)
+    left, unjudged = so._unread(root)
+    refs: dict[str, str] = {}
+    for node in [*root.find_children("symbol"), *root.find_children("sheet")]:
+        uuid, props = node.find("uuid"), _properties(node)
+        held = next((props[k] for k in ("Reference", "Sheetname", "Sheet name") if k in props), None)
+        if uuid is not None and held is not None:
+            refs[_str(uuid)] = _prop_text(held)
 
-def _label_of(text: _Text) -> str:
-    where = text.owner
-    if text.kind == "property":
-        return f"{where} {text.name} '{text.text}'" if where else f"{text.name} '{text.text}'"
-    if text.kind == "label":
-        return f"label '{text.text}'"
-    return f"text '{text.text[:24]}'"
+    def called(item: dict[str, Any]) -> tuple[str, str]:
+        """(how a message names the item, the reference it belongs to or "")."""
+        kind = item["kind"]
+        if kind == "property":
+            ref = refs.get(item["owner_uuid"], "")
+            return f"{ref} {item['property']} '{item['text']}'".strip(), ref
+        if "text" not in item:  # a body: a symbol, a power symbol or a sheet symbol
+            ref = item.get("reference") or item.get("name") or kind
+            return ref, ref
+        if kind == "pin_text":
+            return f"the pin {item['what']} {item['pin']} of {item['reference']}", item["reference"]
+        return f"{'text' if kind == 'text' else 'label'} '{item['text'][:24]}'", ""
 
-
-def _rule_text_overlap(sheet: _Sheet) -> list[Violation]:
-    out: list[Violation] = []
-    texts = sheet.texts
-    for i, first in enumerate(texts):
-        for second in texts[i + 1:]:
-            if _overlaps(first.box, second.box, TEXT_OVERLAP_MM):
-                out.append(Violation(
-                    "text_overlap",
-                    f"{_label_of(first)} overlaps {_label_of(second)} near {_at_text(second.at)}; "
-                    f"move one of the two texts (the boxes are estimated from the font size, so "
-                    f"a near miss is not reported)",
-                    sheet.name, second.at, tuple(r for r in (first.owner, second.owner) if r)))
-    for text in texts:
-        if text.kind != "property":
+    out = []
+    for finding in found:
+        kind = finding["kind"]
+        if kind not in _KINDS_OF:
             continue
-        for body in sheet.bodies:
-            if body.box is None or body.power or body.ref == text.owner:
-                continue
-            if _overlaps(text.box, body.box, TEXT_OVERLAP_MM):
-                out.append(Violation(
-                    "text_overlap",
-                    f"{_label_of(text)} lies on top of {body.ref or body.lib_id} near "
-                    f"{_at_text(text.at)}; move the text clear of that symbol",
-                    sheet.name, text.at, tuple(r for r in (text.owner, body.ref) if r)))
-    return out
+        names = [called(i) for i in finding["items"]]
+        first, second = names[0][0], names[-1][0]
+        what = {
+            "symbol_symbol": f"{first} and {second} overlap",
+            "text_text": f"{first} overlaps {second}", "text_wire": f"{first} lies on a wire",
+            "outside_page": f"{first} reaches past the frame or the page",
+            "text_over_pin_text": f"{first} covers {second}", "text_over_own_graphics": f"{first} is crossed by its own symbol's lines",
+        }.get(kind, f"{first} lies on top of {second}")
+        fix = "move one of them apart" if kind == "symbol_symbol" else finding["fix"]
+        at = (float(finding["at"][0]), float(finding["at"][1]))
+        out.append(Violation(_KINDS_OF[kind], f"{what} near {_at_text(at)}; {fix}", name, at,
+                             tuple(dict.fromkeys(ref for _n, ref in names if ref))))
+    gaps: Counter[str] = Counter()
+    for entry in [*skipped, *unjudged]:
+        gaps[" ".join(str(entry[k]) for k in ("reason", "item", "owner", "property") if k in entry)] += entry.get("count", 1)
+    for node in _NOT_COMPARED_NODES:  # each may hold a text or a picture
+        if node in left:
+            gaps[f"{node} is not compared"] += left[node]
+    return out, [f"{reason} ({count})" for reason, count in sorted(gaps.items())], left
 
 
 _CELL_MM = 5.08
@@ -983,6 +952,8 @@ def check_sheet(
     name: str | None = None,
     grid_mm: float = DEFAULT_GRID_MM,
     long_net_mm: float = DEFAULT_LONG_NET_MM,
+    margin_mm: float | None = 10.0,
+    use_keys: tuple[Any, ...] = (),
 ) -> SheetReport:
     """Grade one sheet: a path to a ``.kicad_sch`` or its parsed ``kicad_sch`` root
     (``write_layer.load``). Raises ``ReadabilityError`` for a token it cannot read."""
@@ -994,9 +965,9 @@ def check_sheet(
     else:
         label, root = name or "<sheet>", sheet
     model = _read_sheet(root, label)
+    overlaps, gaps, left = _engine(root, label, margin_mm, use_keys)
     violations = [
-        *_rule_symbol_overlap(model),
-        *_rule_text_overlap(model),
+        *overlaps,
         *_rule_wires(model, grid_mm),
         *_rule_unlabelled(model, long_net_mm),
         *model.value_problems,
@@ -1005,7 +976,7 @@ def check_sheet(
     violations.sort(key=lambda v: (RULES.index(v.rule), v.at_mm or (0.0, 0.0), v.message))
     wiring, figures = _label_wiring(model)
     return SheetReport(label, tuple(violations), len(model.bodies), len(model.wires), tuple(wiring),
-                       tuple(model.gaps), figures)
+                       tuple(gaps), figures, left)
 
 
 def check_project(root: str | Path, **options: Any) -> ProjectReport:
@@ -1016,13 +987,15 @@ def check_project(root: str | Path, **options: Any) -> ProjectReport:
 
 
 def _check_tree(root_file: Path, tree: Any, **options: Any) -> ProjectReport:
-    from boardproof import sheet_style, sheet_tree
+    from boardproof import sheet_overlaps, sheet_style, sheet_tree
 
+    margin = sheet_overlaps._frame_margin(root_file)
     reports = []
     for path in tree.files:
         name = tree.rel(path)
         try:
-            reports.append(check_sheet(sheet_tree.parsed_sheet(tree, path), name=name, **options))
+            uses = tuple(sheet_tree.path_key(use) for sheet, use in tree.uses if sheet == path)
+            reports.append(check_sheet(sheet_tree.parsed_sheet(tree, path), name=name, margin_mm=margin, use_keys=uses, **options))
         except Exception as exc:  # noqa: BLE001 - a sheet that cannot be read is reported, never read as clean
             reports.append(SheetReport(name, (), 0, 0, not_measured=(f"the sheet cannot be read ({type(exc).__name__}: {exc})",)))
     problems = list(tree.problems)
@@ -1056,6 +1029,7 @@ def check_schematic_readability(sch_path: str, root_sch: str | None = None, deta
         **({"detail_note": f"findings is cut to the first {output_detail.FINDINGS_LIMIT}; pass detail=true for every one."}
            if listed["findings_truncated"] else {}),
         "not_checked": list(NOT_CHECKED),
+        "not_compared": [{"sheet": s.sheet, "item": k, "count": n} for s in report.sheets for k, n in sorted(s.not_compared.items())],
     }
 
 
