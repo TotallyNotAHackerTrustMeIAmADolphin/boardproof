@@ -116,7 +116,7 @@ def _by_status(path: str, key: str, severities: dict[str, str], file_only: str, 
     return Findings(path, lambda f: f.get(key), lambda f: severities.get(f.get(key), "error"), file_only, why)
 
 
-_ROWS = {"ok": "info", "incomplete": "warning"}
+_ROWS = {"ok": "info", "incomplete": "warning", "bulk": "warning"}
 
 TOOLS: dict[str, Table] = {
     "sch_run_erc": Table(

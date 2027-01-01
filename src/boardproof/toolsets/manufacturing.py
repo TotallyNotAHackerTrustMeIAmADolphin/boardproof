@@ -281,6 +281,10 @@ def _export_warnings(response: dict[str, Any]) -> list[str]:
         return Said(f"{len(names)} {what}: {listed}", owner=f"{len(names)} {owner}: {listed}")
 
     return [said(names, what, owner) for names, what, owner in (
+        *(((response.get(key) or {}).get("unused_keys"),
+           f"{table} key(s) fit no part and changed nothing (a key is an LCSC number, MPN or footprint-name pattern, not a reference)",
+           f"given {what} fit no part and changed nothing") for key, table, what in (
+               ("rotation", "rotation_corrections", "rotation correction(s)"), ("position", "position_offsets", "position(s)"))),
         (overridden, "part number(s) in the BOM come from lcsc_overrides, not from the schematic (lcsc_from_overrides)",
          "part number(s) in the BOM come from the numbers given to the export, not from the schematic"),
         (response.get("cpl_not_in_bom"), "part(s) are in the placement file but not in the BOM",
@@ -465,6 +469,15 @@ def _bom_from_root(
             if item.lcsc and item.lcsc != number:
                 replaced.append({"reference": item.reference, "schematic": item.lcsc, "override": number})
             item.lcsc = number
+    # issue 914: a net tie or mounting hole that has no part number is no part to buy; one with a number stays listed
+    bare = _nothing_to_fit(pcb_path)
+    footprints = {c["ref"]: c["footprint"] for c in comps}
+    nothing: dict[str, str] = {}
+    for item in items:
+        name, kind = bare.get(item.reference, ("", ""))
+        if kind and footprints.get(item.reference, "").split(":", 1)[-1] == name.split(":", 1)[-1] and item.in_bom and not (item.lcsc or item.mpn or item.dnp):
+            item.in_bom = False
+            nothing[item.reference] = f"nothing to fit: {kind} (the board leaves it out of BOM and placement file)"
     listed = [i for i in items if not (i.is_virtual or i.dnp)]
     # Issue 799: every BOM number that the schematic does not hold, also one that fills an empty field.
     from_override = [{"reference": i.reference, "override": i.lcsc, "schematic": in_schematic[i.reference]}
@@ -481,7 +494,7 @@ def _bom_from_root(
         "parts_without_part_number": sorted(i.reference for i in listed if not (i.lcsc or i.mpn)),
         "parts_without_lcsc": sorted(i.reference for i in listed if i.mpn and not i.lcsc),
         "not_in_bom": sorted(
-            ({"reference": i.reference, "reason": "dnp" if i.dnp else "exclude_from_bom"}
+            ({"reference": i.reference, "reason": nothing.get(i.reference) or ("dnp" if i.dnp else "exclude_from_bom")}
              for i in items if i.is_virtual or i.dnp),
             key=lambda entry: entry["reference"],
         ),
@@ -497,6 +510,13 @@ def _bom_from_root(
         if value:
             summary[key] = value
     return _Bom(path=path, tree_report=report, report=summary, items=items)
+
+
+def _nothing_to_fit(pcb_path: Path) -> dict[str, tuple[str, str]]:
+    try:
+        return fab_assembly.nothing_to_fit(write_layer.load(pcb_path))
+    except Exception:  # noqa: BLE001 -- a board that cannot be read proves nothing: every part stays listed
+        return {}
 
 
 @dataclass
@@ -558,7 +578,8 @@ def build(mcp: MCPServer) -> list[str]:
             "parts and the parts that are in only one of BOM and placement file (KiCad excludes them separately, so it "
             "can be meant); it also names other files lying beside the Gerber zip, which are not part of it; report them. The BOM has one row per LCSC number (else MPN), value and footprint, split where the parts "
             "name different MPNs (without an LCSC number: different manufacturers); a part with neither number gets "
-            "its own row and is listed. "
+            "its own row and is listed. A net tie or mounting hole without a number that the board marks exclude_from_bom and "
+            "exclude_from_pos_files is no part: it is left out and named in not_in_bom. "
             "'rotation_corrections' (LCSC number, MPN or footprint-name pattern -> degrees) corrects CPL "
             "rotations: none are built in, and uncorrected ones are listed and unverified against the fab. "
             "'position_offsets' (same keys -> [x, y] in mm) names the point of the footprint the fab places, from the footprint's "

@@ -47,7 +47,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from boardproof import (
-    bom_lcsc, checkpoint, copper_edge, decoupling_check, gate_state, kicad_cli, muted_checks, order_file_shift, order_report, owner_report, pad_vias, raw_geometry, silk_minimums, title_block, write_layer,
+    bom_lcsc, checkpoint, copper_edge, decoupling_check, gate_state, kicad_cli, muted_checks, order_file_shift, order_report, order_tables, owner_report, pad_vias, raw_geometry, silk_minimums, title_block, write_layer,
 )
 from boardproof import verify_board as gate
 from boardproof.manufacturing_profiles import fab_measure
@@ -552,7 +552,7 @@ def _decoupling(pcb: Path, power_nets: list[str] | None, declared: str | None, n
     if named:
         kept = [r for r in rows if r["capacitor"] not in named]
         undecided = sum(r["status"] == "incomplete" for r in kept)
-        flagged, checked = sum(r["status"] != "ok" for r in kept), len(kept)
+        flagged, checked = sum(r["status"] not in ("ok", "bulk") for r in kept), len(kept)
         bare = _pins_without_capacitor(rows, named)
         shown["left_out_by_caller"] = [{"capacitor": ref, "belongs_to": named[ref], "basis": CALLERS_WORD, "measured": [_measured(r) for r in rows if r["capacitor"] == ref]}
                                        for ref in sorted(named)]
@@ -562,7 +562,7 @@ def _decoupling(pcb: Path, power_nets: list[str] | None, declared: str | None, n
                                       + ", ".join(f"{b['ic']}.{b['ic_pin']} ({b['net']})" for b in bare), kind=owner_report.MINOR)))
         said = f"{len(named)} capacitor(s) left out on the caller's word, not judged: {', '.join(sorted(named))}"
         parts.append(("no_findings", said))
-    far = {r["net"] for r in rows if r["status"] != "ok" and r["capacitor"] not in named}
+    far = {r["net"] for r in rows if r["status"] not in ("ok", "bulk") and r["capacitor"] not in named}
     on_net = [_measured(r) for r in sorted(rows, key=lambda r: r["net"]) if r["net"] in far]
     crowded = [m for m in on_net if len({o["capacitor"] for o in on_net if o["net"] == m["net"]}) > 1]
     if crowded:
@@ -571,6 +571,11 @@ def _decoupling(pcb: Path, power_nets: list[str] | None, declared: str | None, n
         parts.append(("incomplete", f"{undecided} of {checked} capacitor supply pad(s) could not be decided: the copper or outline of a pad is not known"))
     if flagged > undecided:
         parts.append(("warnings", Said(f"{flagged - undecided} of {checked} capacitor supply pad(s) too far from an IC supply pin or on the other side", kind=owner_report.MINOR)))
+    if bulk := [r for r in rows if r["status"] == "bulk" and r["capacitor"] not in named]:
+        parts.append(("warnings", Said(
+            f"{len(bulk)} capacitor supply pad(s) taken as bulk capacitors of another part and not held to the IC bound: "
+            + ", ".join(f"{r['capacitor']} ({r['bulk']['value']}, {r['nearest']['gap_mm']:g} mm from {r['nearest']['ic']}, "
+                        f"{r['bulk']['nearer_gap_mm']:g} mm from {r['bulk']['nearer']})" for r in bulk), kind=owner_report.MINOR)))
     if not summary["coverage_complete"]:
         parts.append(("warnings", Said(f"not every part on a supply net was judged: {', '.join(summary['coverage_gaps'])}", owner=f"not every part on a supply net was judged: {_gaps(summary['coverage_gaps'])}", kind=owner_report.NOT_KNOWN)))
     return _judged(parts, **shown)
@@ -951,7 +956,7 @@ def _first_differences(old: str, new: str) -> list[dict[str, Any]]:
     return rows[:3]
 
 
-def _origin(pairs: list[tuple[str, str, bytes, str, bytes]], unproven: list[str]) -> tuple[dict[str, Any], list[tuple[str, str]], bool]:
+def _origin(pairs: list[tuple[str, str, bytes, str, bytes]], unproven: list[str], by_part: bool = False) -> tuple[dict[str, Any], list[tuple[str, str]], bool]:
     """Whether the existing files are the fresh ones from another coordinate origin.
 
     ``pairs``: (name, where, existing bytes, fresh kind, fresh bytes) of every compared file; ``unproven``: what
@@ -997,7 +1002,7 @@ def _origin(pairs: list[tuple[str, str, bytes, str, bytes]], unproven: list[str]
                                       "Used together, holes or parts would lie beside the pads")], False
     [(own, places)] = groups
     why = [*unproven, *unread, *(f"no {what} file was compared" for kind, what in (("gerber", "Gerber"), ("drill", "drill"), ("table", "placement"))
-                                 if kind not in kinds)]
+                                 if kind not in kinds and not (by_part and kind == "table"))]
     if not any(found[where][0].unit_nm == 1 for where in places):
         why.append("no Gerber coordinate was compared")
     if why:
@@ -1006,7 +1011,7 @@ def _origin(pairs: list[tuple[str, str, bytes, str, bytes]], unproven: list[str]
     offsets |= {where: (order_file_shift.mm(own), other) for where, other in empty.items()}  # equal but for the origin key
     rounded = " to the last digit of the drill and placement files" if any(o % found[w][0].unit_nm for w in places for o in own) else ""
     header = " but the origin key in the Gerber headers (TF.SameCoordinates)" if any(before != after for before, after in keys) else ""
-    return offsets, [("no_findings", f"the existing order files hold the same data from another origin: every coordinate of the Gerber, drill and placement "
+    return offsets, [("no_findings", f"the existing order files hold the same data from another origin: every coordinate of the Gerber{' and drill' if by_part else ', drill and placement'} "
                                      f"files is shifted by {named(own)}{rounded} (fresh minus existing, Y up) and nothing else differs in them{header}. Each set is complete in itself and the two must not be mixed: "
                                      "a fresh drill file with the existing Gerbers puts the holes beside the pads")], True
 
@@ -1074,11 +1079,17 @@ def compare_order_files(existing: dict[str, Any], fresh: dict[str, Any], detail:
     extra = sorted(where for _, where, _ in unmatched if where not in loose) if fresh["files"] else []
     shifted: list[str] = []
     offset = None
+    # issue 914: a table of another writer is compared part by part, and the offset is then proven by Gerber and drill alone
+    tables = order_tables.foreign(pairs, {d["file"] for d in different})
+    by_part = {d["file"]: d for d in different if d["file"] in tables}
+    different = [d for d in different if d["file"] not in tables]
+    geometry_same = {"gerber", "drill"} <= {kind for *_, kind, _ in pairs} and not any(
+        where == d["file"] for d in different for _, where, _, kind, _ in pairs if kind in ("gerber", "drill"))
     if different:
         unproven = [f"{n} {what}" for n, what in ((len(missing), "fresh file(s) have no existing one"), (len(extra), "existing file(s) have no fresh one"),
                                                   (len(unknown), "file(s) were not compared"),
                                                   (len(existing["problems"]) + len(fresh["problems"]), "file(s) or folder(s) could not be read")) if n]
-        offsets, said, match = _origin(pairs, unproven)
+        offsets, said, match = _origin([p for p in pairs if p[1] not in tables], unproven, any(old.placement for old, _ in tables.values()))
         parts += said
         if match:
             shifted = [d["file"] for d in different if d["file"] in offsets]
@@ -1087,6 +1098,10 @@ def compare_order_files(existing: dict[str, Any], fresh: dict[str, Any], detail:
             different = [d for d in different if d["file"] not in offsets]
         else:
             different = [{**d, "offset_mm": offsets[d["file"]][0]} if d["file"] in offsets else d for d in different]
+    proven = offset if offset is not None else {"x": 0.0, "y": 0.0} if geometry_same else None
+    said, compared, not_judged = order_tables.judge(tables, proven)
+    parts += said
+    different += [by_part[where] for where in not_judged]
     if different:
         unexplained = {d["file"] for d in different if "offset_mm" not in d}
         content = [_is_silkscreen(kind, new) for _, where, old, kind, new in pairs if where in unexplained and not (kind == "gerber" and len(
@@ -1106,7 +1121,7 @@ def compare_order_files(existing: dict[str, Any], fresh: dict[str, Any], detail:
     if version_only:
         parts.append(("warnings", Said(f"{len(version_only)} existing order file(s) {'differ' if offset is None else 'differ, the origin aside,'} only in the KiCad version that wrote them", kind=owner_report.MINOR)))
     origin = {} if offset is None else {"origin_offset_mm": offset, **listing("shifted", shifted, detail)}
-    return _judged(parts, same_count=len(same), subtract_soldermask=subtracted, order_file_names=used, **origin, **listing("different", different, detail), **listing("only_fresh", missing, detail),
+    return _judged(parts, same_count=len(same), subtract_soldermask=subtracted, order_file_names=used, **origin, **({"compared_by_part": compared} if compared else {}), **listing("different", different, detail), **listing("only_fresh", missing, detail),
                    **listing("only_existing", extra, detail), **listing("other_kicad_version", version_only, detail),
                    **listing("not_compared", not_compared, detail),
                    ignored="dates, and the name and GUID of the Gerber project id")
@@ -1154,6 +1169,11 @@ def _order_files(export: dict[str, Any], fresh: dict[str, Any]) -> dict[str, Any
                                            owner=f"{len(export[key])} {what.replace('lcsc_overrides', 'given part number(s)')}",
                                            kind=owner_report.CHANGE if key == "lcsc_overrides_unmatched" else owner_report.MINOR,
                                            where=", ".join(str(n) for n in export[key][:10]) if key == "lcsc_overrides_unmatched" else None)))
+    if unused := (export.get("rotation") or {}).get("unused_keys"):
+        parts.append(("warnings", Said(f"rotation_corrections without a part, so no rotation was changed by them: {', '.join(unused)} "
+                                       "(a key is an LCSC number, MPN or footprint-name pattern, not a reference)",
+                                       owner=f"given rotation corrections without a part, so they changed nothing: {', '.join(unused)}",
+                                       kind=owner_report.CHANGE)))
     if unused := (export.get("position") or {}).get("unused_keys"):
         parts.append(("warnings", Said(f"position_offsets without a part: {', '.join(unused)}", owner=f"given positions without a part: {', '.join(unused)}", kind=owner_report.CHANGE)))
     return _judged(parts, export=export)

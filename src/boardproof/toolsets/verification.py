@@ -1839,7 +1839,9 @@ def build(mcp: MCPServer) -> list[str]:
         convenience properties), path_estimate_mm (a 45-degree-bend route over that offset, an estimate that ignores obstacles),
         manhattan_mm, centre_distance_mm and same_side (same board side; a through-hole pad counts for both). A capacitor is
         flagged too_far when its NEAREST same-side supply pin is more than max_pad_gap_mm (default 1.5, the rung-1 bound) away,
-        and different_side when no supply pin of its net is on its side. Rows come worst first (with detail=true: offset, limit up to 2000;
+        and different_side when no supply pin of its net is on its side. A too_far or different_side row is status bulk
+        instead, not judged and never counted as within the bound, when the capacitor's Value is 47 uF or more, every IC supply
+        pin of the net is more than 10 mm away and an L, Q, D or J pad of the net is nearer (row bulk names it). Rows come worst first (with detail=true: offset, limit up to 2000;
         summary counts cover all pages). Each supply pad of a capacitor is judged on its own net (a capacitor between +5V and +3V3
         gives two rows). skipped names, never drops: capacitors with no supply pin on their net, with both pads on one net, a
         duplicate_reference (every footprint sharing it), an empty_reference footprint or an unnumbered pad on a supply net.

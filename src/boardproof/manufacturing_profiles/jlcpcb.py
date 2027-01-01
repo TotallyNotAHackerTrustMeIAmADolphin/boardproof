@@ -77,6 +77,16 @@ _SHARED_NOTES = {
     "min_board_height_mm": 'verbatim: "Min board size (FR4/Rogers/PTFE): 3 x 3 mm"',
 }
 
+# Plated slots, by config_id (read 2027-01-01, issue 914). Verbatim: "The minimum plated slot width is 0.5mm, which is
+# drawn with a pad." (1- and 2-layer row "2-layer: 0.5mm", "Multi-layer: 0.35mm"), "The length of the slot should be at
+# least 2 times of the width." and "Plated slot is made by drill tools." The page states no largest slot length. A
+# 1-layer board has no plated holes, so it has no entry.
+PLATED_SLOT_MIN_WIDTH_MM = {
+    "2layer_1oz": 0.5, "2layer_2oz": 0.5,
+    "4layer_1oz": 0.35, "4layer_2oz": 0.35, "6layer_plus_1oz": 0.35, "6layer_plus_2oz": 0.35,
+}
+PLATED_SLOT_MIN_LENGTH_PER_WIDTH = 2
+
 # Shared numeric values for the fields above.
 _SHARED = dict(
     min_via_hole_to_hole_mm=0.2,

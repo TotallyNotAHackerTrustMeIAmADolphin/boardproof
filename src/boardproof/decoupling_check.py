@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from boardproof import raw_geometry, write_layer
+from boardproof import fab_assembly, raw_geometry, write_layer
 
 # The rung-1 placement rule of build ticket 114: the same bound, the same pad-edge measure. A test pins the two
 # values equal (tests/test_decoupling_check.py).
@@ -60,6 +60,8 @@ _IC_REF = re.compile(r"^U\d+\w*$")
 _CAP_REF = re.compile(r"^C\d+\w*$")
 
 NOT_CHECKED = [
+    "A row of status bulk is not judged: a capacitor of 47 uF or more, more than 10 mm from every IC supply pin of its net and "
+    "nearer to an L, Q, D or J pad of that net, is taken to belong to that part (row bulk: value, nearer part, distance).",
     "This is not a verdict on layout quality and it is not verify_board: a board can pass this check and be a bad "
     "layout, and the reverse.",
     "Only one geometric statement is checked per capacitor and supply pin: the pad-edge gap and the board side. Not "
@@ -71,6 +73,24 @@ NOT_CHECKED = [
     "drawn exactly, by the bounding rectangle of their copper (pad_boxes: bounding), which can read a smaller gap than the copper has. Where the "
     "exact outline of a chamfer or curve would decide, or copper is not measured, the row is incomplete.",
 ]
+
+
+# Issue 914: a bulk capacitor that belongs to something else than the IC it would be measured to. All three must hold: its
+# value is at least BULK_MIN_UF, every IC supply pin on the net is more than BULK_MIN_IC_GAP_MM away, and an inductor,
+# transistor, diode or connector pad on the net is nearer than the nearest of them. Such a row is not judged: its status is
+# "bulk", never "ok".
+BULK_MIN_UF = 47.0
+BULK_MIN_IC_GAP_MM = 10.0
+_BULK_SERVED_REF = re.compile(r"^(L|Q|D|J)\d+\w*$")
+_MICROFARADS = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(?:[u\u00b5\u03bc]F?|mF)(?![A-Za-z0-9])")
+
+
+def microfarads(value: str) -> float | None:
+    """The capacitance a Value field states in uF or mF ("330u", "470uF/16V"), None when it states none in this form."""
+    found = _MICROFARADS.match(value)
+    if not found:
+        return None
+    return float(found.group(1)) * (1000.0 if found.group(0).rstrip().endswith("mF") else 1.0)
 
 
 # issue 355: rows listed by default, worst first, as FINDINGS_CAP in toolsets/verification.py (issue 354)
@@ -361,6 +381,30 @@ def check_decoupling_placement(
                 outlines[id(p)] = str(exc)
         return outlines[id(p)]
 
+    values = {raw_geometry.reference_of(node): fab_assembly.value_of(node) for node in nodes}
+    served: dict[str, list[tuple[str, Any]]] = {}  # net -> the pads a bulk capacitor can belong to
+    for ref, (_fp, pads) in by_ref.items():
+        if _BULK_SERVED_REF.match(ref):
+            for p, net, _n in pads:
+                if net in power:
+                    served.setdefault(net, []).append((ref, p))
+
+    def bulk_of(ref: str, net: str, cbox: dict[str, PadOutline], ic_gap: float) -> dict | None:
+        """Why the row is a bulk capacitor of something else, or None."""
+        value = values.get(ref, "")
+        farads = microfarads(value)
+        if farads is None or farads < BULK_MIN_UF or ic_gap <= BULK_MIN_IC_GAP_MM:
+            return None
+        found = []
+        for other, pad in served.get(net, []):
+            box = outline(pad, other)
+            if not isinstance(box, str):
+                found.append((round(outline_gap(cbox, box)[0][0], 4), other))
+        if not found or min(found)[0] >= ic_gap:
+            return None
+        gap, other = min(found)
+        return {"value": value, "nearer": other, "nearer_gap_mm": gap}
+
     rows: list[dict] = []
     for ref in cap_refs:
         fp, pads = by_ref[ref]
@@ -423,7 +467,13 @@ def check_decoupling_placement(
                 status, reasons = "incomplete", ["pad_outline_not_exact"]
             elif status != "ok" and unmeasured:  # the pin that is not measured can be the near one
                 status, reasons = "incomplete", [*reasons, "pad_copper_not_measured"]
+            bulk = None
+            if status in ("too_far", "different_side") and not unmeasured:
+                bulk = bulk_of(ref, net, cbox, min(p["gap_mm"] for p in pairs))
+            if bulk:
+                status, reasons = "bulk", ["bulk_capacitor_of_another_part"]
             rows.append({
+                **({"bulk": bulk} if bulk else {}),
                 "capacitor": ref,
                 "supply_pad": cpad.number,
                 "net": net,
@@ -435,8 +485,10 @@ def check_decoupling_placement(
                 "pairs": pairs,
             })
 
-    rows.sort(key=lambda r: (r["status"] == "ok", -r["nearest"]["gap_mm"], r["capacitor"], r["supply_pad"]))
-    flagged = sum(1 for r in rows if r["status"] != "ok")
+    order = {"ok": 2, "bulk": 1}
+    rows.sort(key=lambda r: (order.get(r["status"], 0), -r["nearest"]["gap_mm"], r["capacitor"], r["supply_pad"]))
+    flagged = sum(1 for r in rows if r["status"] not in ("ok", "bulk"))
+    bulk_rows = sum(1 for r in rows if r["status"] == "bulk")
     gaps = []
     if not rows:
         gaps.append("nothing_checked")
@@ -464,13 +516,13 @@ def check_decoupling_placement(
             "verdict_is_layout_quality": False,
             "summary": {
                 "checked": len(rows),
-                "counts_by_status": {st: sum(1 for r in rows if r["status"] == st) for st in ("too_far", "different_side", "incomplete", "ok")},
+                "counts_by_status": {st: sum(1 for r in rows if r["status"] == st) for st in ("too_far", "different_side", "incomplete", "bulk", "ok")},
                 "flagged": flagged,
-                "ok": len(rows) - flagged,
+                "ok": len(rows) - flagged - bulk_rows,
                 "skipped": len(skipped),
                 # true only when something was checked and every checked supply pad met the bound and the side rule; it
                 # says nothing about what was skipped or not classified: read coverage_complete beside it
-                "all_checked_within_bound": bool(rows) and flagged == 0,
+                "all_checked_within_bound": bool(rows) and flagged == 0 and not bulk_rows,
                 # false whenever nothing was checked, something was skipped, a shared net was not classified, a voltage net is
                 # unrecognised, or a footprint on a supply net was left out by the reference rule (nothing there may stay unjudged)
                 "coverage_complete": not gaps,

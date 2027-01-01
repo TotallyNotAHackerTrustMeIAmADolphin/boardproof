@@ -157,6 +157,42 @@ def part_number_conflicts(groups: list[list[Any]]) -> list[dict[str, Any]]:
     return conflicts
 
 
+# --------------------------------------------------------------------------- nothing to fit
+
+
+def _bare_kind(footprint: Any, lib_id: str) -> str:
+    """"net tie" or "mounting hole" when the footprint is proven to be one, else ""."""
+    pads = [(node, _atoms(node)) for node in _children(footprint, "pad")]
+    numbers = {str(atoms[0]) for _, atoms in pads if atoms and str(atoms[0])}
+    groups = {n.strip() for node in _children(footprint, "net_tie_pad_groups") for text in _atoms(node)
+              for n in str(text).split(",") if n.strip()}
+    if numbers and numbers <= groups:  # copper that joins its own pads
+        return "net tie"
+    drilled = any(len(atoms) > 1 and str(atoms[1]) in ("thru_hole", "np_thru_hole") for _, atoms in pads)
+    if "mountinghole" in lib_id.lower() and len(numbers) <= 1 and drilled:
+        return "mounting hole"
+    return ""
+
+
+def nothing_to_fit(root: Any) -> dict[str, tuple[str, str]]:
+    """``{reference: (footprint name, kind)}`` of the footprints of ``root`` that nobody buys or places (issue 914): the board
+    marks each ``exclude_from_bom`` and ``exclude_from_pos_files``, and it is proven to be a net tie (every numbered pad in
+    ``net_tie_pad_groups``) or a mounting hole (a MountingHole footprint with a drilled pad and at most one pad number). A
+    reference that two footprints carry is not listed."""
+    out: dict[str, tuple[str, str]] = {}
+    seen: set[str] = set()
+    for node in _children(root, "footprint"):
+        reference = raw_geometry.reference_of(node)
+        if reference in seen:
+            out.pop(reference, None)
+            continue
+        seen.add(reference)
+        lib_id = str(_atoms(node)[0]) if _atoms(node) else ""
+        if reference and {"exclude_from_bom", "exclude_from_pos_files"} <= _attributes(node) and (kind := _bare_kind(node, lib_id)):
+            out[reference] = (lib_id, kind)
+    return out
+
+
 # --------------------------------------------------------------------------- CPL
 
 
@@ -168,7 +204,7 @@ def _atoms(node: Any) -> list[Any]:
     return [c.value for c in node.children if c.is_atom]
 
 
-def _value_of(footprint: Any) -> str:
+def value_of(footprint: Any) -> str:
     for child in footprint.children:
         if child.is_atom or len(child.children) < 2:
             continue
@@ -236,7 +272,7 @@ def placements(root: Any, schematic_dnp: set[str]) -> tuple[list[Placement], lis
         if layer not in ("F.Cu", "B.Cu"):
             raise raw_geometry.RawGeometryError(f"{what}: layer {layer!r} is neither F.Cu nor B.Cu")
         dx, dy = _centroid_offset(node, (x, y), angle, what)
-        out.append(Placement(reference, _value_of(node), lib_id, x + dx - aux_x + 0.0, aux_y - (y + dy) + 0.0,
+        out.append(Placement(reference, value_of(node), lib_id, x + dx - aux_x + 0.0, aux_y - (y + dy) + 0.0,
                              angle % 360.0, layer, (x - aux_x + 0.0, aux_y - y + 0.0)))
     return out, left_out
 
