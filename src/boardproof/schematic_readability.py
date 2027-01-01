@@ -1074,8 +1074,8 @@ def readability_note(sch_path: str | Path) -> dict[str, Any]:
     }
 
 
-_NOTE = ("A warning on readability, not an electrical result: the drawing is not done until check_schematic_readability "
-         "(schematic toolset) has no findings. no_findings covers only what that tool lists under compared.")
+_NOTE = ("A warning on readability, not an electrical result: fix its findings and check again with "
+         "check_schematic_readability (schematic toolset). no_findings covers only what that tool lists under compared.")
 
 
 def summarise(reports: Sequence[ProjectReport]) -> dict[str, Any]:
