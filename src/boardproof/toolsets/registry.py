@@ -154,6 +154,26 @@ class ToolsetRegistry:
         ts.loaded = True
         return {"status": "loaded", "toolset": name, "tools": ts.registered_tools}
 
+    def next_step(self, answers: list[tuple[str, str | None]]) -> dict:
+        """One line of the ``load_toolset`` answer, from this call's own ``(name, status)`` pairs alone: which
+        tools a client has is not known here. A client lists new tools after the agent's next step at the
+        earliest (issue 942), and not at all in some cases (issue 944), so nothing is promised. The example
+        is a tool of the first set this call loaded that is not one of its single tools of the start."""
+        for name, status in answers:
+            if status != "loaded":
+                continue
+            ts = self._toolsets[name]
+            example = next((tool for tool in ts.registered_tools if tool not in ts.at_start), None)
+            if example is not None:
+                return {"next_step": (
+                    "The tools of a loaded set are listed with your next step at the earliest: make one more call, "
+                    f"then search by name, e.g. {example}; if that still finds nothing, say so to the owner.")}
+        if any(status in ("loaded", "already_loaded") for _, status in answers):
+            return {"next_step": (
+                "For a tool of the set that is not in your list, make one more call, then search again by name (the "
+                "names are under `tools`); if that still finds nothing, say so to the owner.")}
+        return {}
+
     def further(self, name: str) -> dict:
         """Further keys of the answer of ``load_toolset`` for this set. It may run subprocesses: not
         part of ``load_toolset`` itself, which the server's start calls too."""

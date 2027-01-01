@@ -152,3 +152,114 @@ async def test_no_description_names_what_issue_802_removed():
     texts["README.md"] = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
     stale = re.compile(r"alignment/distribution|grid-snap/|dense-packing|packs and aligns|move this group|group and pack parts", re.IGNORECASE)
     assert not {n: stale.findall(text) for n, text in texts.items() if stale.search(text)}
+
+
+# --------------------------------------------------------------------------- issue 942: what load_toolset says
+
+
+# No promise that the tools will be listed: issue 944 has a second case in which they are not announced.
+NEW_LINE = ("The tools of a loaded set are listed with your next step at the earliest: make one more call, then search "
+            "by name, e.g. {}; if that still finds nothing, say so to the owner.")
+AGAIN_LINE = ("For a tool of the set that is not in your list, make one more call, then search again by name (the names "
+              "are under `tools`); if that still finds nothing, say so to the owner.")
+
+
+async def _load(client, name) -> dict:
+    return json.loads((await client.call_tool("load_toolset", {"name": name})).content[0].text)
+
+
+async def _names(client) -> set[str]:
+    return {t.name for t in (await client.list_tools()).tools}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("earlier", "asked"), [
+    (None, "routing"), (None, "schematic"), (None, ["does_not_exist", "project", "routing"]),
+    ("routing", ["routing", "sourcing"]), ("schematic", ["schematic", "placement"])])
+async def test_the_example_is_a_tool_this_call_loaded(monkeypatch, earlier, asked):
+    monkeypatch.delenv("BOARDPROOF_TOOLSETS", raising=False)
+    async with Client(build_server(), mode="auto") as client:
+        if earlier:
+            await _load(client, earlier)
+        before = await _names(client)
+        line = (await _load(client, asked))["next_step"]
+        new = await _names(client) - before
+        assert line in {NEW_LINE.format(name) for name in new}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("preloaded", "asked"), [
+    ("", "project"), ("placement,routing", "routing"), ("placement,routing", ["placement", "does_not_exist"])])
+async def test_a_call_that_loads_nothing_gets_the_line_without_an_example(monkeypatch, preloaded, asked):
+    monkeypatch.setenv("BOARDPROOF_TOOLSETS", preloaded)
+    async with Client(build_server(), mode="auto") as client:
+        assert (await _load(client, asked))["next_step"] == AGAIN_LINE
+
+
+@pytest.mark.asyncio
+async def test_a_repeated_load_gets_the_line_without_an_example(monkeypatch):
+    monkeypatch.delenv("BOARDPROOF_TOOLSETS", raising=False)
+    async with Client(build_server(), mode="auto") as client:
+        await _load(client, "routing")
+        assert (await _load(client, "routing"))["next_step"] == AGAIN_LINE
+
+
+@pytest.mark.asyncio
+async def test_load_toolset_gives_no_line_for_a_set_it_does_not_have():
+    async with Client(build_server(), mode="auto") as client:
+        assert "next_step" not in await _load(client, "does_not_exist")
+
+
+@pytest.mark.asyncio
+async def test_load_toolset_names_the_commit_of_the_server(monkeypatch):
+    from boardproof import server_commit
+
+    monkeypatch.setattr(server_commit, "server_commit", lambda: "0123456789ab of 2027-01-01")
+    async with Client(build_server(), mode="auto") as client:
+        for asked in ("verification", ["project", "does_not_exist"]):
+            assert (await _load(client, asked))["server_commit"] == "0123456789ab of 2027-01-01"
+
+
+def test_the_instructions_say_when_loaded_tools_appear_and_that_no_own_client_is_needed():
+    from boardproof.server import INSTRUCTIONS
+
+    assert len(INSTRUCTIONS) < 2048
+    assert "listed with your next step at the earliest" in INSTRUCTIONS
+    assert "say so to the owner" in INSTRUCTIONS
+    assert "Write no client of your own and keep no saved tool list" in INSTRUCTIONS
+
+
+@pytest.mark.asyncio
+async def test_the_commit_is_the_one_read_at_the_server_start(monkeypatch):
+    from boardproof import server_commit
+
+    monkeypatch.setattr(server_commit, "server_commit", lambda: "0123456789ab of 2027-01-01")
+    server = build_server()
+    monkeypatch.setattr(server_commit, "server_commit", lambda: "ba9876543210 of 2027-01-02")  # a later checkout
+    async with Client(server, mode="auto") as client:
+        assert (await _load(client, "verification"))["server_commit"] == "0123456789ab of 2027-01-01"
+
+
+def test_the_example_skips_a_single_tool_of_the_start_that_is_registered_first():
+    """No real set registers its single starter tool first, so only a set of its own shows the filter."""
+    from mcp.server.mcpserver import MCPServer
+
+    from boardproof.toolsets.registry import ToolsetRegistry
+
+    def starter() -> None:
+        pass
+
+    def further_tool() -> None:
+        pass
+
+    def build(mcp: MCPServer) -> list[str]:
+        mcp.add_tool(starter)
+        mcp.add_tool(further_tool)
+        return ["starter", "further_tool"]
+
+    registry = ToolsetRegistry(MCPServer("t942"))
+    registry.register("fake", "a set", build)
+    registry.add_at_start({"fake": ("starter",)})
+    status = registry.load_toolset("fake")["status"]
+    assert registry.next_step([("fake", status)])["next_step"].endswith(
+        "e.g. further_tool; if that still finds nothing, say so to the owner.")
