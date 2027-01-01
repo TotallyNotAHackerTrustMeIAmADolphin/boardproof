@@ -1,0 +1,113 @@
+"""add_traces from pad to pad (issue 925). The board is built here; every expected place is worked out by hand from the
+footprint's position and angle, not read back through the code under test."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from mcp.server.mcpserver import MCPServer
+
+from boardproof import kicad_cli, write_layer
+from boardproof.toolsets import routing
+from tests import test_courtyard_pad_forms as forms
+
+PROJECT = Path(__file__).parent / "fixtures" / "simple_led.kicad_pro"
+ORIGIN = (100, 50)  # the top left corner of the outline: board-local = page - ORIGIN
+CHIP = (20, 10)  # the chip's place, board-local; it is turned by 90 degrees, so its left row lies at the bottom
+PINS = [-1.0, -0.6, -0.2, 0.2, 0.6, 1.0]  # 0.4 mm pitch
+PARTS = [-2.0, -1.2, -0.4, 0.4, 1.2, 2.0]  # where the fan-out ends, 0.8 mm pitch
+
+
+def _pad(number, at, size, net, layers="'F.Cu"):
+    return ["pad", f"'{number}", "smd", "rect", ["at", *at], ["size", *size], ["layers", layers], *([["net", f"'{net}"]] if net else [])]
+
+
+def _footprint(ref, at, angle, *pads):
+    return ["footprint", "'L:F", ["layer", "'F.Cu"], ["at", *at, angle],
+            ["property", "'Reference", f"'{ref}", ["at", 0, 0], ["layer", "'F.SilkS"], ["hide", "yes"]], ["attr", "smd"], *pads]
+
+
+def _build(path: Path, *more) -> Path:
+    page = (ORIGIN[0] + CHIP[0], ORIGIN[1] + CHIP[1])
+    chip = _footprint("U4", page, 90, *[_pad(k + 1, (-2.5, y, 90), (0.8, 0.2), f"N{k + 1}") for k, y in enumerate(PINS)])
+    # turned by 90 degrees, local (x, y) lands at page (y, -x): pin k is at (CHIP x + PINS[k], CHIP y + 2.5)
+    parts = [_footprint(f"R{k + 1}", (page[0] + x, page[1] + 6), 0, _pad(1, (0, 0), (0.5, 0.5), f"N{k + 1}")) for k, x in enumerate(PARTS)]
+    layers = ["layers", ["0", "'F.Cu", "signal"], ["2", "'B.Cu", "signal"], ["25", "'Edge.Cuts", "user"]]
+    rect = ["gr_rect", ["start", *ORIGIN], ["end", ORIGIN[0] + 40, ORIGIN[1] + 30], ["stroke", ["width", 0.05], ["type", "solid"]],
+            ["fill", "no"], ["layer", "'Edge.Cuts"]]
+    write_layer.save(forms._node(["kicad_pcb", ["version", 20241229], ["generator", "'pcbnew"], layers, chip, *parts, *more, rect]), path)
+    project = json.loads(PROJECT.read_text(encoding="utf-8"))
+    project["net_settings"]["classes"][0] |= {"clearance": 0.1, "track_width": 0.127}
+    project["board"]["design_settings"]["rules"] |= {"min_clearance": 0.1, "min_track_width": 0.1}
+    path.with_suffix(".kicad_pro").write_text(json.dumps(project), encoding="utf-8")
+    return path
+
+
+@pytest.fixture(scope="module")
+def tools():
+    mcp = MCPServer("test")
+    routing.build(mcp)
+    return {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+
+
+@pytest.fixture
+def pcb(tmp_path):
+    return _build(tmp_path / "b.kicad_pcb")
+
+
+def _segments(pcb):
+    nodes = [n for n in write_layer.load(pcb).children if not n.is_atom and n.name == "segment"]
+    return [tuple(tuple(round(float(v) - ORIGIN[i], 6) for i, v in enumerate(n.find(tag).values[:2])) for tag in ("start", "end")) for n in nodes]
+
+
+FAN = [{"from": f"U4.{k + 1}", "to": f"R{k + 1}.1", "via": [{"dy": 0.8}]} for k in range(len(PINS))]
+
+
+def test_a_fan_out_of_a_fine_pitch_chip_by_pin_names_has_no_drc_error(tools, pcb):
+    result = tools["add_traces"](str(pcb), FAN)
+    assert result["status"] == "complete", result
+    assert result["copper_hits"] == {} and result["without_net"] == 0 and result["defaults_used"] == {}
+    first = result["pin_tracks"][0]
+    assert (first["net"], first["width_mm"], first["width_from"], first["layer"]) == ("N1", 0.127, "net class Default", "F.Cu")
+    # out of the pin, then 45 degrees, then straight into the pad
+    assert first["points"] == [[19.0, 12.5], [19.0, 13.3], [18.0, 14.3], [18.0, 16.0]]
+    assert _segments(pcb)[:3] == [((19.0, 12.5), (19.0, 13.3)), ((19.0, 13.3), (18.0, 14.3)), ((18.0, 14.3), (18.0, 16.0))]
+    report = kicad_cli.run_drc(pcb, refill_zones=False)
+    assert [v for v in report["violations"] if v["severity"] == "error"] == [] and report["unconnected_items"] == []
+
+
+def test_points_steps_and_a_stated_bend(tools, pcb):
+    result = tools["add_traces"](str(pcb), [
+        {"from": "U4.1", "to": [15, 20], "via": [{"dx": -1, "dy": 1}], "width_mm": 0.2, "bend": "direct"},
+        {"from": [30, 20], "to": [33, 21], "net": "N2", "bend": "diagonal_first"}])
+    assert [row["points"] for row in result["pin_tracks"]] == [
+        [[19.0, 12.5], [18.0, 13.5], [15.0, 20.0]], [[30.0, 20.0], [31.0, 21.0], [33.0, 21.0]]]
+    assert [row["width_mm"] for row in result["pin_tracks"]] == [0.2, 0.127]
+
+
+@pytest.mark.parametrize("spec, words", [
+    ({"from": "U4.9", "to": "R1.1"}, "there is no pad 'U4.9'"),
+    ({"from": "U4.1", "to": "R2.1"}, "different nets: U4.1 on 'N1', R2.1 on 'N2'"),
+    ({"from": "U4.1", "to": "R1.1", "net": "N2"}, "is not the net of the pads"),
+    ({"from": "U4.1", "to": "R1.1", "layer": "B.Cu"}, "pad U4.1 has no proven copper on B.Cu"),
+    ({"from": "U4.1", "to": "U4.1"}, "has no length"),
+    ({"from": "U4.1", "to": "R1.1", "via": [{"dz": 1}]}, "via must be a list"),
+    ({"from": "U4.1", "to": "R1.1", "width": 0.2}, "unknown key 'width'"),
+    ({"from": "U4.1", "end": [1, 1]}, "lacks the required key 'to'"),
+])
+def test_what_is_not_proven_refuses_the_whole_call(tools, pcb, spec, words):
+    before = pcb.read_bytes()
+    result = tools["add_traces"](str(pcb), [FAN[0], spec])
+    assert (result["ok"], result["code"]) == (False, "invalid_spec") and words in result["reason"] and "specs[1]" in result["reason"], result
+    assert pcb.read_bytes() == before
+
+
+def test_a_name_of_two_pads_a_pad_on_no_net_and_a_missing_project_refuse(tools, tmp_path):
+    more = [_footprint("J1", (130, 70), 0, _pad(1, (0, 0), (1, 1), "N1"), _pad(1, (2, 0), (1, 1), "N1"), _pad(2, (4, 0), (1, 1), ""))]
+    pcb = _build(tmp_path / "b.kicad_pcb", *more)
+    assert "'J1.1' names 2 pads (at [30.0, 20.0], [32.0, 20.0])" in tools["add_traces"](str(pcb), [{"from": "J1.1", "to": [1, 1]}])["reason"]
+    assert "pad J1.2 is on no net" in tools["add_traces"](str(pcb), [{"from": "J1.2", "to": [1, 1]}])["reason"]
+    pcb.with_suffix(".kicad_pro").unlink()
+    assert "give width_mm" in tools["add_traces"](str(pcb), [FAN[0]])["reason"]

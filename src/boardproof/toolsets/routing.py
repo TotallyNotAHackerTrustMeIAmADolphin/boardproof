@@ -343,7 +343,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import programs, board_frame, board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, decoupling_copper, copper_width_compare, dangling_copper as _dangling_copper, drc_limits, guided_route as _guided_route, jog_straightening as _jog_straightening, kept_nets, kicad_cli, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
+from boardproof import programs, board_frame, board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, decoupling_copper, copper_width_compare, dangling_copper as _dangling_copper, drc_limits, guided_route as _guided_route, jog_straightening as _jog_straightening, kept_nets, kicad_cli, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, pin_tracks, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
 from boardproof.routers import kicad_routing_tools as krt_backend
 from boardproof.toolsets import verification
 
@@ -1779,8 +1779,20 @@ def _route_score(summary: dict) -> tuple[int, int, int]:
     return (summary.get("short_count", 0), summary.get("unconnected_count", 0), summary.get("violation_count", 0))
 
 
+_PIN_TRACKS_RULE = (
+    "A spec is a track from pad to pad, {from: \"U4.12\", to: \"R5.1\"}, or one straight segment {start, end}. "
+    "from and to are each a pad name (reference.number) or a point [x, y]; via (optional) lists waypoints, each a point "
+    "or a step from the point before ({dx: 1.2}), no copper via is placed. Each leg bends once at 45 degrees, the straight "
+    "part first and on the last leg into a named pad the diagonal first; bend (straight_first, diagonal_first, direct) sets all legs. "
+    "For these specs net is the pads' net, width_mm is the net class width and layer is F.Cu where both pads are on "
+    "it, else the one layer they share; pin_tracks names what was taken. Pads of different nets, a pad name that is not "
+    "one pad and anything else not proven refuse the whole call. A segment spec takes width_mm 0.25, layer F.Cu and no "
+    "net when they are left out. "
+)
+
+
 _TRACE_FRAME_RULE = (
-    "Coordinates (start, end) are BOARD-LOCAL millimetres, the frame of the placement tools: "
+    "Coordinates (start, end, from, to, via) are BOARD-LOCAL millimetres, the frame of the placement tools: "
     "local (0,0) is the top-left corner of the bounding box of the top-level Edge.Cuts gr_* "
     "items (Edge.Cuts items inside footprints are not counted), so the file gets page = local "
     "+ origin_mm, rounded to 1 nm; the aux axis origin and the grid origin play no part. "
@@ -2867,7 +2879,11 @@ def _trace_specs_problem(specs: Any, path: Path, board: Any) -> str | None:
             found.append(f" has no length: start and end are both {list(ends[0])}")
         return found
 
-    return spec_check.problems(specs, _TRACE_SHAPE, "specs", empty=True, extra=on_this_board)
+    if not isinstance(specs, (list, tuple)) or not any(map(pin_tracks.is_pin_spec, specs)):
+        return spec_check.problems(specs, _TRACE_SHAPE, "specs", empty=True, extra=on_this_board)
+    found = [p for i, v in enumerate(specs) if not pin_tracks.is_pin_spec(v)
+             and (p := spec_check.problem(v, _TRACE_SHAPE, f"specs[{i}]", on_this_board)) is not None]
+    return "; ".join(found[:10]) or None  # the pad-to-pad specs are checked where they are read
 
 
 def _trace_report(board: Any, before: set[int], specs: list[dict], skipped: list[int]) -> dict:
@@ -2877,7 +2893,7 @@ def _trace_report(board: Any, before: set[int], specs: list[dict], skipped: list
     table = raw_geometry.net_table(board._sexp)
     defaults = {}
     for key, value in _TRACE_DEFAULTS.items():
-        if at := [i for i, spec in enumerate(specs) if key not in spec]:
+        if at := [i for i, spec in enumerate(specs) if key not in spec and not pin_tracks.is_pin_spec(spec)]:
             defaults[key] = {"value": value, "count": len(at), "specs": at[:20], "truncated": len(at) > 20}
     return {
         "tracks": [{"width_mm": w, "layer": layer, "count": n} for (w, layer), n in sorted(groups.items())],
@@ -2894,9 +2910,23 @@ def build(mcp: MCPServer) -> list[str]:
         """Add multiple traces to a PCB in one call -- batch tool, never
         loop this one segment at a time.
 
-        Each spec: {"start": [x_mm, y_mm], "end": [x_mm, y_mm],
-        "width_mm": 0.4, "layer": "B.Cu", "net": "GND"}. start and end are required.
-        Defaults: width_mm 0.25, layer "F.Cu", net none; the net class width is not read, so
+        A spec is a track from pad to pad, {"from": "U4.12", "to": "R5.1"}, or one straight segment,
+        {"start": [x_mm, y_mm], "end": [x_mm, y_mm], "width_mm": 0.4, "layer": "B.Cu", "net": "GND"}.
+
+        from and to (both required) are each a pad name (reference.number) or a point [x, y]. via
+        (optional) lists waypoints between them, each a point or a step from the point before, {"dx": 1.2}
+        or {"dx": 1, "dy": -1}; no copper via is placed. Each leg bends once at 45 degrees: the straight
+        part comes first, on the last leg into a named pad the diagonal comes first; bend
+        ("straight_first", "diagonal_first" or "direct", any angle) sets all legs. The track starts and
+        ends at the pad's (at) point. net is the pads' net (a net given must be that one), width_mm the
+        track width of the net's class, layer "F.Cu" where both pads are on it, else the one layer they
+        share; pin_tracks names what was taken and the points written. Refused: a pad name that names no
+        pad or several, pads of different nets or on no net, a pad without proven copper at its point on
+        the layer, a net class width that cannot be read. Which layer and way is free is not searched:
+        read copper_hits.
+
+        start and end are required in a segment spec.
+        Defaults there: width_mm 0.25, layer "F.Cu", net none; the net class width is not read, so
         give width_mm, layer and net. Coordinates are
         board-local mm (same frame as footprint positions this project's
         other tools already use, e.g. pcb_validate_proposed_placements).
@@ -2943,13 +2973,23 @@ def build(mcp: MCPServer) -> list[str]:
             return _invalid_traces(reason)
         if not isinstance(check_copper, bool):
             return _invalid_traces(f"check_copper must be true or false, got {check_copper!r}")
+        segments, pin_rows, faults = list(enumerate(specs)), [], []
+        if any(map(pin_tracks.is_pin_spec, specs)):
+            try:
+                origin = placement._outline_frame(board._sexp)[0]["origin_mm"]  # the one board.add_trace applies
+                segments, pin_rows, faults = pin_tracks.expand(specs, path, board._sexp, tuple(origin))
+            except Exception as exc:  # noqa: BLE001 - what cannot be read is refused
+                return _invalid_traces(f"the pads of the board cannot be read: {exc}")
+        if faults:
+            more = f"; and {len(faults) - 10} more" if len(faults) > 10 else ""
+            return _invalid_traces("; ".join(faults[:10]) + more)
         unchanged = copy.copy(board._sexp)  # the board before the new tracks: they are appended, the rest is shared
         unchanged.children = list(board._sexp.children)
         added = 0
         skipped: list[int] = []
         errors: list[dict] = []
         before = {id(c) for c in board._sexp.children}
-        for i, spec in enumerate(specs):
+        for i, spec in segments:
             try:
                 drawn = board.add_trace(
                     tuple(spec["start"]),
@@ -2962,12 +3002,14 @@ def build(mcp: MCPServer) -> list[str]:
                 errors.append({"index": i, "spec": spec, "error": str(exc)})
                 continue
             added += bool(drawn)
-            if not drawn:  # kicad_tools skips an exact duplicate of copper already on the board
+            if not drawn and i not in skipped:  # kicad_tools skips an exact duplicate of copper already on the board
                 skipped.append(i)
         if errors:
             return _invalid_traces("; ".join(f"specs[{e['index']}]: {e['error']}" for e in errors[:10]), errors=errors)
 
         report = _trace_report(board, before, specs, skipped)
+        if pin_rows:
+            report["pin_tracks"] = pin_rows
         copper: dict = {}
         if added:
             _round_new_copper_to_nm(board, before)
@@ -3569,6 +3611,7 @@ def build(mcp: MCPServer) -> list[str]:
         add_traces,
         description=(
             "Add multiple traces to a PCB in one batch call -- never loop this one segment at a time. "
+            + _PIN_TRACKS_RULE +
             "The new tracks are measured against other nets' copper: copper_hits (per new track, one record per pair of items: short, clearance_fault or not_judged), copper_counts, zone_refill, "
             "copper_check and copper_summary; status is incomplete when they name something or the copper was not fully checked. "
             "Not checked: board edge clearance, keepouts, hole-to-hole, net ties, copper graphics, connectivity of the board. "
