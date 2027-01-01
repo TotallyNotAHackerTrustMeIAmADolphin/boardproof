@@ -811,11 +811,11 @@ def build_route_args(
 # ---------------------------------------------------------------------------
 
 
-def load_cli_snapshot(path: str | Path | None = None) -> dict:
+def load_cli_snapshot() -> dict:
     """The pinned router CLI surface (`krt_cli_snapshot.json`). A missing or
     unparsable snapshot raises `KicadRoutingToolsError` (callers load it
     BEFORE a run so a finished run is never lost to it)."""
-    target = Path(path or SNAPSHOT_PATH)
+    target = Path(SNAPSHOT_PATH)
     try:
         return json.loads(target.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -1308,10 +1308,7 @@ def run_kicad_routing_tools(
     grid_step_mm: float | None = None,
     max_iterations: int | None = None,
     timeout: int = 300,
-    nets: tuple[str, ...] = ("*",),
-    stop_after: str | None = None,
     advanced_flags: dict[str, Any] | None = None,
-    pour_layer_cost: float = DEFAULT_POUR_LAYER_COST,
 ) -> dict:
     """Run KRT's `route.py` on `input_pcb` through `run_router_script`.
 
@@ -1321,7 +1318,7 @@ def run_kicad_routing_tools(
 
     What goes on the command line: `--strict-sizes` always (exit 3, surfaced
     as `strict_sizes_violated`); `--layers/--layer-costs` only when the board
-    has a pour (`pour_layer_cost` in [1, 1000]); `advanced_flags` explicit,
+    has a pour; `advanced_flags` explicit,
     validated against the pinned snapshot and echoed under
     `logged_parameters`. The snapshot is loaded BEFORE the run so a missing
     one can never cost a finished run.
@@ -1329,9 +1326,7 @@ def run_kicad_routing_tools(
     Bounded by `timeout`; on expiry the child is killed (all progress lost).
     Call `request_graceful_stop(output_pcb)` (from this process, another
     session or an operator) to ask KRT to finish cleanly before its next net
-    and write out a real, loadable partial board; `stop_after` sets the
-    checkpoint granularity (`None`: before the very next net, the finest;
-    `"bus"`: after the current bus-net group).
+    and write out a real, loadable partial board.
 
     Raises `KicadRoutingToolsError` on discovery failure, missing snapshot,
     timeout or no output file; otherwise returns the parsed self-report.
@@ -1351,13 +1346,11 @@ def run_kicad_routing_tools(
         grid_step_mm=grid_step_mm,
         max_iterations=max_iterations,
         json_out=json_out,
-        nets=nets,
         pour_info=pour_info,
-        pour_layer_cost=pour_layer_cost,
         advanced_flags=advanced_flags,
     )
     run = run_router_script(
-        "route.py", route_args, output_pcb=output_pcb, original_pcb=input_pcb, timeout=timeout, stop_after=stop_after,
+        "route.py", route_args, output_pcb=output_pcb, original_pcb=input_pcb, timeout=timeout,
     )
     json_text = json_out.read_text(encoding="utf-8") if json_out.is_file() else None
     log = parse_route_log(run.pop("stdout_text"), json_text)
@@ -1368,8 +1361,8 @@ def run_kicad_routing_tools(
             "log": log,
             "logged_parameters": logged_parameters(
                 escalation=escalation, clearance_mm=clearance_mm, fab_overrides=fab_overrides,
-                grid_step_mm=grid_step_mm, max_iterations=max_iterations, nets=nets,
-                pour_info=pour_info, pour_layer_cost=pour_layer_cost, advanced_flags=advanced_flags,
+                grid_step_mm=grid_step_mm, max_iterations=max_iterations,
+                pour_info=pour_info, advanced_flags=advanced_flags,
             ),
             "router_version": version,
             "router_commit": commit,
@@ -1591,7 +1584,6 @@ def run_router_script(
     output_pcb: str | Path,
     original_pcb: str | Path,
     timeout: int = 300,
-    stop_after: str | None = None,
     env_overrides: dict[str, str] | None = None,
 ) -> dict:
     """Run one pinned KRT script (`ROUTER_SCRIPTS`) as a subprocess, then put
@@ -1635,8 +1627,6 @@ def run_router_script(
     stop_file = stop_file_for(output_pcb)
     env["KICAD_STOP_FILE"] = str(stop_file)
     env.setdefault("KICAD_STOP_CLEANUP", "1")
-    if stop_after:
-        env["KICAD_STOP_AFTER"] = stop_after
 
     # Stream stdout/stderr to real files on disk instead of buffering them in
     # memory via `capture_output=True` -- a run against a hard board can take

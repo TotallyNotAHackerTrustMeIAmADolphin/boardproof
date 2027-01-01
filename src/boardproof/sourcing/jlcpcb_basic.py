@@ -650,7 +650,7 @@ def resolve_library_root(explicit: str | Path | None = None) -> dict | None:
     return None
 
 
-def library_status(explicit: str | Path | None = None) -> dict:
+def library_status() -> dict:
     """Report exactly what JLCPCB data is available locally, and what is not.
 
     Deliberately verbose about the degraded case: the index alone answers
@@ -659,7 +659,7 @@ def library_status(explicit: str | Path | None = None) -> dict:
     instead of quietly getting the `easyeda2kicad` path every time.
     """
     idx, reason = _index_or_reason(None)
-    layout = resolve_library_root(explicit)
+    layout = resolve_library_root()
     status: dict[str, Any] = {
         "status": "ok" if idx is not None else "degraded",
         "index_available": idx is not None,
@@ -671,7 +671,7 @@ def library_status(explicit: str | Path | None = None) -> dict:
         "submodule_path": SUBMODULE_RELATIVE_PATH,
         "fetch_command": SUBMODULE_FETCH_COMMAND,
     }
-    notes = library_notes(explicit)
+    notes = library_notes()
     if notes:
         status["library_notes"] = notes
     if idx is not None:
@@ -998,9 +998,9 @@ def write_index(payload: dict, path: str | Path | None = None) -> dict:
     return {"status": "ok", "path": str(target), "parts": payload["counts"]["total"], "counts": payload["counts"]}
 
 
-def refresh_index(library_root: str | Path | None = None, *, commit: str | None = None) -> dict:
-    """Rebuild the vendored index from a local checkout (env var or explicit)."""
-    layout = resolve_library_root(library_root)
+def refresh_index() -> dict:
+    """Rebuild the vendored index from a local checkout."""
+    layout = resolve_library_root()
     if layout is None:
         return {
             "status": "unavailable",
@@ -1010,9 +1010,9 @@ def refresh_index(library_root: str | Path | None = None, *, commit: str | None 
                 f"Content Manager) and set {JLCPCB_LIBRARY_ENV_VAR} to the directory containing "
                 "'symbols/'."
             ),
-            "library_notes": library_notes(library_root),
+            "library_notes": library_notes(),
         }
-    built = build_index(layout["root"], commit=commit)
+    built = build_index(layout["root"])
     if built.get("status") != "ok":
         return built
     return write_index(built)

@@ -1211,14 +1211,14 @@ class Cleanup:
     skipped: list[str] = field(default_factory=list)  # files that could not be removed, and why
 
 
-def prune_logs(log_dir: Path, current_run: str, now: float | None = None) -> Cleanup:
+def prune_logs(log_dir: Path, current_run: str) -> Cleanup:
     """Remove old gate runs' files from ``log_dir``: a run older than ``LOG_MAX_AGE_S``, or beyond
     the newest ``LOG_KEEP_RUNS`` runs and older than ``LOG_MIN_AGE_S``. ``current_run``'s files are
     excluded by name. A run's ``.log`` goes first: a running gate holds its log open from before
     its first step to its verdict, and Windows refuses to remove an open file, so a held run is
     skipped whole. A file another gate removed first is no error; any other file that cannot be
     removed is skipped and reported."""
-    now = time.time() if now is None else now
+    now = time.time()
     runs: dict[str, list[tuple[Path, float, int]]] = {}
     with os.scandir(log_dir) as entries:
         for entry in entries:

@@ -28,7 +28,7 @@ points through the write layer, refills, reloads and refuses (``write_not_verifi
 The search knows no silkscreen rule and not every other one, so a moved test point that a new error-level finding names is left
 out and the smaller batch is built and proven again from a fresh copy, with every check (issue 579).
 
-Test seams ``fill`` and ``drc`` are keywords of the Python functions only; the tool layer must not expose them.
+Test seam ``drc`` is a keyword of the Python functions only; the tool layer must not expose them.
 """
 
 from __future__ import annotations
@@ -829,9 +829,9 @@ def _named_by(new: list[dict], root: Any, moves: list[dict]) -> dict[str, dict]:
     return out
 
 
-def _write(src: Path, entry: dict, tmp: Path, fill: Any, drc: Any) -> dict:
+def _write(src: Path, entry: dict, tmp: Path, drc: Any) -> dict:
     pcb = checkpoint.copy_project(src, tmp, outputs=(f"{src.parent.name}{_OUT_SUFFIX}",), skip_suffixes=(".kicad_net",), max_bytes=_MAX_COPY_BYTES)
-    refill = fill or kicad_cli.refill_and_save
+    refill = kicad_cli.refill_and_save
     refill(pcb)  # the baseline: KiCad's own refill of the unchanged copy
     root = write_layer.load(pcb)
     moves = [dict(m) for m in entry["moves"]]
@@ -973,7 +973,7 @@ def _verify(tmp: Path, state: dict) -> dict:
 
 
 @drc_compare.names_checks_off(links=True)
-def confirm_testpoint_placement(pcb_path: str | Path, revision_token: str, width_paths: dict | None = None, *, fill: Any = None, drc: Any = None) -> dict:
+def confirm_testpoint_placement(pcb_path: str | Path, revision_token: str, width_paths: dict | None = None, *, drc: Any = None) -> dict:
     """Apply a proposal onto a new revision, refill, reload and verify before it is moved into place. ``width_paths``:
     ``copper_width_compare.revision_widths``."""
     src = Path(pcb_path)
@@ -993,7 +993,7 @@ def confirm_testpoint_placement(pcb_path: str | Path, revision_token: str, width
             return _error(problem, **before)
         gone = {row["uuid"] for row in left_out}
         batch = entry | {"moves": [m for m in entry["moves"] if m["uuid"] not in gone], "left_out": left_out}
-        built = checkpoint.build_revision(out_dir, source_pcb=src, write=lambda tmp, batch=batch: _write(src, batch, tmp, fill, drc), verify=_verify,
+        built = checkpoint.build_revision(out_dir, source_pcb=src, write=lambda tmp, batch=batch: _write(src, batch, tmp, drc), verify=_verify,
                                           success="placed", before_verified="the placement failed before a revision was verified", note=_KEPT)
         leave_out = built.pop("leave_out", None)
         if not leave_out or len(leave_out) == len(batch["moves"]):
@@ -1006,6 +1006,6 @@ def confirm_testpoint_placement(pcb_path: str | Path, revision_token: str, width
         _PENDING.spend(revision_token)
         built["output_pcb"] = str(out_dir / src.name)
         built["note"] = "This is not a routing or done claim: only verify_board produces one."
-        built |= copper_width_compare.revision_widths(src, revision_token, out_dir / src.name, width_paths, fill or kicad_cli.refill_and_save,
+        built |= copper_width_compare.revision_widths(src, revision_token, out_dir / src.name, width_paths, kicad_cli.refill_and_save,
                                                       max_bytes=_MAX_COPY_BYTES)
     return built

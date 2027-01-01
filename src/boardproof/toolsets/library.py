@@ -157,9 +157,9 @@ class _Table:
     existed: bool
 
 
-def _make_lib_entry(name: str, uri: str, *, lib_type: str = "KiCad", options: str = "", descr: str = "") -> SExp:
+def _make_lib_entry(name: str, uri: str, *, lib_type: str = "KiCad") -> SExp:
     lib = SExp.list("lib")
-    for field_name, value in (("name", name), ("type", lib_type), ("uri", uri), ("options", options), ("descr", descr)):
+    for field_name, value in (("name", name), ("type", lib_type), ("uri", uri), ("options", ""), ("descr", "")):
         field = SExp.list(field_name)
         field.append(write_layer.string(value))
         lib.append(field)

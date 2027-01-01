@@ -747,10 +747,10 @@ def _stage(
 # --- plan -------------------------------------------------------------------------
 
 
-def _placed_symbols(root_sheet: Path, project: str | None = None) -> list[dict]:
+def _placed_symbols(root_sheet: Path) -> list[dict]:
     """Every placed (non-power) symbol unit of the sheet hierarchy: ``_schematic_records``
     without the power symbols (``#``)."""
-    return [r for r in _schematic_records(walk_sheet_tree(root_sheet), project) if not r["reference"].startswith("#")]
+    return [r for r in _schematic_records(walk_sheet_tree(root_sheet), None) if not r["reference"].startswith("#")]
 
 
 def _schematic_records(tree: Any, project: str | None = None, *, placed: list[dict[str, str]] | None = None) -> list[dict]:
@@ -2740,7 +2740,6 @@ def _build_revision(
     sch: Path,
     entry: dict,
     out_dir: Path,
-    footprint_dirs: Sequence[str | Path] | None,
     netlist_exporter: NetlistExporter | None,
 ) -> dict:
     """Build, verify and move the revision into ``out_dir`` (the checkpoint helper's temporary
@@ -2748,7 +2747,7 @@ def _build_revision(
     return checkpoint.build_revision(
         out_dir,
         source_pcb=src,
-        write=lambda tmp: _build_inner(src, sch, entry, tmp, footprint_dirs, netlist_exporter),
+        write=lambda tmp: _build_inner(src, sch, entry, tmp, netlist_exporter),
         verify=_verify_revision,
         success="built",
         before_verified="import failed before a revision was verified",
@@ -2761,7 +2760,6 @@ def _build_inner(
     sch: Path,
     entry: dict,
     tmp: Path,
-    footprint_dirs: Sequence[str | Path] | None,
     netlist_exporter: NetlistExporter | None,
 ) -> dict:
     """The write step: copy the project into ``tmp``, re-plan against the copy, add the
@@ -2775,7 +2773,7 @@ def _build_inner(
     # Plan against the copy so netlist, library files and board are one consistent snapshot.
     plan = _plan(
         tmp_pcb, tmp_sch, entry["staging_origin"], entry["columns"], entry["spacing"],
-        footprint_dirs, netlist_exporter,
+        None, netlist_exporter,
         **{k: entry[k] for k in ("replace_footprints", "replace_locked", "remove_conflicting_copper", "align") if k in entry},
     )
     if plan["unresolved"]:
@@ -3788,7 +3786,6 @@ def confirm_schematic_import(
     pcb_path: str | Path,
     revision_token: str,
     *,
-    footprint_dirs: Sequence[str | Path] | None = None,
     netlist_exporter: NetlistExporter | None = None,
     detail: bool = False,
     time_limit_s: float | None = None,
@@ -3812,7 +3809,7 @@ def confirm_schematic_import(
     if problem:
         return {"status": "error", "reason": problem}
 
-    built = _build_revision(src, sch, {**entry, "time_limit_s": limit}, out_dir, footprint_dirs, netlist_exporter)
+    built = _build_revision(src, sch, {**entry, "time_limit_s": limit}, out_dir, netlist_exporter)
     if built["status"] != "built":
         if built.get("stale"):  # the proposal can no longer match: spend it, re-propose
             _PENDING.spend(revision_token)

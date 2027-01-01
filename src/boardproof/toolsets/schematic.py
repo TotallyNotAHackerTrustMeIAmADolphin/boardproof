@@ -246,7 +246,7 @@ def _merged_parts(records: list[dict]) -> set[str]:
             if len({r["lib_id"] for r in group}) > 1 or len({r["unit"] for r in group}) < len(group)}
 
 
-def _annotate_uses(root: Path, *, dry_run: bool = False) -> dict:
+def _annotate_uses(root: Path) -> dict:
     """Write ``_per_use_plan`` into the instance entries through sheet_rename's checked run (lock, scratch
     netlist, reload compare, byte restore). The netlist after, with every new reference mapped back to its
     old one, must equal the netlist before, and must hold each annotated reference once."""
@@ -328,7 +328,7 @@ def _annotate_uses(root: Path, *, dry_run: bool = False) -> dict:
 
         return {"result": body, "verify": verify}
 
-    return sheet_rename._guarded(str(root), None, dry_run, plan)
+    return sheet_rename._guarded(str(root), None, False, plan)
 
 
 def _fix_annotation_plan(run: Any, path: Path, tree: Any, taken: frozenset[str] = frozenset()) -> dict | None:
