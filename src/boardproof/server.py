@@ -235,6 +235,10 @@ def build_server() -> MCPServer:
         repairs it: collinear_joint (a joint that splits a straight track) and duplicate_track; not_merged on a place says
         why propose_track_cleanup leaves it. status read, partly_read (a pad may cover a joint, listed in unproven) or
         not_read (with reason): a missing count never means none.
+        footprint_zone_against_library (no tool repairs it): a footprint whose keepouts or zones are not where its library
+        footprint puts them at its place, angle and side, or are more or fewer (outlines only, not layers or settings).
+        Its places give reference, footprint and reason; unproven lists the footprints not checked, for one because the
+        library footprint cannot be read. A footprint without a zone on the board whose library cannot be read is in neither.
         More kinds, made by this tool's call only, each with the number and the tool that shows the places:
         via_in_pad and decoupling_distance with the first places, and ground_copper_path, cut_off_zone_area (with_via_room and
         without_via_room: whether there is a point where a via keeps clearance and reaches the net's copper on another layer), default_class_power_net, testpoint_distance and passive_distance as one
@@ -603,7 +607,8 @@ def _register_layout_tools(mcp: MCPServer) -> None:
             "revision_token. " + kicad_cli.PRL_SENTENCE + " "
             "Any footprint that cannot be resolved through the project "
             "fp-lib-table / installed libraries blocks the proposal (status blocked, no token) "
-            "and is named. Staged footprints are not placed: placement is a separate step. "
+            "and is named. So does a new part whose library footprint holds a dimension, an image or another item whose "
+            "form on a board is not proven. Staged footprints are not placed: placement is a separate step. "
             "schematic_path defaults to the board's own .kicad_sch; staging_origin is [x, y] "
             "in page mm (default: right of the Edge.Cuts box). The answer lists at most the first 20 footprints and nets "
             "(footprints_count, net_count, footprints_truncated, nets_truncated) and counts already_present; detail=true "
@@ -872,7 +877,8 @@ def _register_layout_tools(mcp: MCPServer) -> None:
             "any hole that touches existing items; writes nothing and returns a revision_token. "
             "outline: {x, y, width, height, corner_radius?} in mm. mounting_holes: "
             "[{reference, x, y, keepout_radius_mm, footprint?}] (default footprint "
-            "MountingHole:MountingHole_3.2mm_M3); an unknown key is refused by name. origin: \"page\" (file "
+            "MountingHole:MountingHole_3.2mm_M3); an unknown key is refused by name, and so is a hole whose footprint "
+            "holds a dimension, an image or another item whose form on a board is not proven. origin: \"page\" (file "
             "coordinates, default) or \"aux_axis\" (relative to the board's aux axis origin). "
             "allow_overlap: a hole whose keepout touches footprints, tracks, vias, zones or "
             "another hole is refused unless this is true; " + _FLAG_RULE + ". "

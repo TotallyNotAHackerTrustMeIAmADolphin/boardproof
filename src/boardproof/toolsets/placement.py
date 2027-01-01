@@ -931,7 +931,9 @@ def build(mcp: MCPServer) -> list[str]:
         (footprint_side_unknown) or when several footprints carry the reference (ambiguous_reference), another library_id
         (library_id_differs) or another value (value_differs); its own layer, library_id and value are accepted, and
         an empty library_id counts as none given. A new
-        footprint goes on F.Cu only (back_side_add_unsupported: add it, then flip it with a second call). A
+        footprint goes on F.Cu only (back_side_add_unsupported: add it, then flip it with a second call); one whose
+        library file holds a dimension, an image or another item whose form on a board is not proven is not added
+        (footprint_unsupported, in errors; the other specs are carried out). A
         reference that already exists on the board is moved (via
         update_footprint_position); one that doesn't and has a "library_id"
         is added (via add_footprint). Never call this once per footprint --

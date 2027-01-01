@@ -58,6 +58,7 @@ _HEADLINES: dict[str, str] = {
     "looser": "Rules looser than fab",
     "edge_maybe": "Copper perhaps near edge",
     "own:via_in_pad": "Holes under solder paste",
+    "own:footprint_zone_against_library": "Keepouts away from parts",
     "own:testpoint_distance": "Test points too close",
     "own:tuning_profile_track_geometries": "Controlled impedance tracks",
     "not_certified": "No pass is possible",

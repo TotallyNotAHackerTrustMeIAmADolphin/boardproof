@@ -11,7 +11,7 @@ import pytest
 
 from kicad_tools.sexp import parse_string
 
-from boardproof import finder_summary, own_warnings, raw_geometry, rung_runner, track_edit as te, track_end_snaps, track_merge as tm, verify_board, via_edit, write_layer
+from boardproof import finder_summary, footprint_page_form, own_warnings, raw_geometry, rung_runner, track_edit as te, track_end_snaps, track_merge as tm, verify_board, via_edit, write_layer
 from boardproof.track_end_misses import find_track_end_misses
 from tests.test_track_end_snaps import board as snap_board
 from tests.test_track_jogs import seg, via
@@ -162,6 +162,7 @@ def test_the_verdict_is_the_same_with_and_without_the_warnings(tmp_path: Path, m
         def boom(*a):
             raise RecursionError("too deep")
         monkeypatch.setattr(tm, "_plan", boom)
+        monkeypatch.setattr(footprint_page_form, "check_board", boom)
     result = verify_board.verify_board(pcb, parity="not_applicable", parity_reason="board only", baseline=baseline, drc=drc)
     with monkeypatch.context() as off:
         off.setattr(own_warnings, "KINDS", ())
