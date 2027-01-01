@@ -82,8 +82,9 @@ NOT_CHECKED = (
     Said("circuit function (no simulation, no spec_check) and mechanical fit",
          owner="whether the circuit does what it is meant to do (no simulation), and how the parts fit mechanically"),
     Said("findings and settings ERC and DRC do not report: see lowered_checks and excluded_count", owner="the findings and settings that ERC and DRC do not report"),
-    Said("polarised parts that show it by no pin name, drawn + or footprint or part name, what a differing silkscreen means, and "
-         "the rotation the fab needs for a part", owner="whether every polarised part was recognised as one"),
+    Said("a polarised part that no pin name, drawn + or footprint or part name shows as one, whether a difference between the two "
+         "ends of a silkscreen is a mark, and the rotation a fab needs for a part", owner="whether every polarised part was recognised "
+         "as one and its mark can be understood"),
     "file names in subfolders, except the order files compared, and some version letters in file names",
     # the further warnings of verify_board that no item here says (issue 848)
     Said("ground paths, cut-off zones, Default-class power nets, test points, passives: verify_board(detail=true)",

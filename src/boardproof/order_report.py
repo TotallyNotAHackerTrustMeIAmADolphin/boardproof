@@ -94,6 +94,7 @@ _ITEM_HEADLINES = {
     "revision_marking": ("Revision marking differs", "Revision not checked"),
     "order_files": ("Check the order files", "Order files not complete"),
     "order_files_match": ("Order files differ", "Order files not compared"),
+    "polarity": ("Polarised parts to check", "Polarised parts not all judged"),
 }
 _UNKNOWN_HEAD = "Further finding"
 
