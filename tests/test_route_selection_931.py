@@ -8,6 +8,7 @@ from pathlib import Path
 
 
 import pytest
+from kicad_tools.sexp import parse_string
 
 from boardproof import board_rules, route_selection, write_layer
 from boardproof.routers import kicad_routing_tools as krt
@@ -181,3 +182,44 @@ def test_the_router_keeps_a_wide_class_beside_finished_copper(tmp_path: Path) ->
     widths = {(s["net"], s["width_mm"]) for s in routing._PENDING_ROUTES[result["revision_token"]][0]["trace_specs"]}
     assert {w for n, w in widths if n == "LED_ANODE"} == {1.0}, result
     assert result["narrower_than_required"] == [] and result["router_flags"] == [], result
+
+
+def test_an_incomplete_list_before_the_route_claims_nothing_about_left_out_nets(tmp_path: Path) -> None:
+    root = write_layer.load(_zone_board(tmp_path))
+    cut = {"unconnected_items": [_open("VCC")] * 449 + [_open("LED_ANODE")] * 50}
+    unnamed = {"unconnected_items": [{"items": [{"description": "something"}]}]}
+    after = {"unconnected_count": 151, "open_links_by_net": {"LED_ANODE": 150, "VCC": 1}, "open_nets": ["LED_ANODE", "VCC"],
+             "open_nets_complete": True}
+    for before in (cut, unnamed):
+        selection = route_selection.select(root, before, None, ["LED_ANODE", "GND"], False)
+        note = selection.note(after)
+        assert "OPENS" not in note and "not known whether" in note and "LED_ANODE" in note, note
+        counted = selection.counted_open(after)
+        assert (counted["unconnected_count"], counted["open_nets"]) == (1, ["VCC"]), counted
+
+
+def test_a_cut_list_after_the_route_is_said_for_left_out_nets() -> None:
+    selection = route_selection.Selection(left_out=frozenset({"GND"}))
+    assert "not known whether" in selection.note({"open_links_by_net": {}, "open_nets_complete": False})
+    assert "not known" not in selection.note({"open_links_by_net": {}, "open_nets_complete": True})
+
+
+def test_open_connections_from_a_cut_list_are_marked_as_at_least(tmp_path: Path) -> None:
+    root = write_layer.load(_zone_board(tmp_path))
+    before = {"unconnected_items": [_open("GND")] * 499}
+    (row,) = route_selection.select(root, before, None, None, False).report["routed_although_poured"]
+    assert row["at_least"] is True, row
+
+
+def test_a_teardrop_is_no_pour(tmp_path: Path) -> None:
+    root = write_layer.load(_zone_board(tmp_path))
+    assert route_selection.poured_nets(root) == {"GND"}
+    (zone,) = [c for c in root.children if not c.is_atom and c.name == "zone"]
+    zone.add(parse_string("(attr (teardrop (type padvia)))"))
+    assert route_selection.poured_nets(root) == set()
+
+
+@pytest.mark.parametrize("name", ["D[0]", "-12V", "!RESET", "A*", "SIG ", "a\\b"])
+def test_a_name_the_router_would_not_read_as_itself_is_not_handed_to_it(name: str) -> None:
+    selection = route_selection.Selection(left_out=frozenset({"GND"}), routed=("VCC", name))
+    assert selection.router_nets() == ("*",)

@@ -1593,16 +1593,7 @@ def _pre_existing_filled_zone_report(board: Any, root: Any) -> dict | None:
     # Top-level zones only: the model's ``zones`` does not list footprint-nested ones (they stay unread, as before).
     raw_of = dict(zip(map(id, zones), _align_raw(zones, raw_zones, "zone", _same_zone), strict=True))
 
-    def _has_stored_fill(raw: Any) -> bool:
-        for child in raw.children:
-            if child.is_atom or child.name not in ("filled_polygon", "fill_segments"):
-                continue
-            pts = raw_geometry.child(child, "pts")
-            if pts is not None and any(not p.is_atom for p in pts.children):
-                return True
-        return False
-
-    pours = [zone for zone in zones if _has_stored_fill(raw_of[id(zone)])]
+    pours = [zone for zone in zones if route_selection.has_stored_fill(raw_of[id(zone)])]
     if not pours:
         return None
     nets = raw_geometry.net_table(root)

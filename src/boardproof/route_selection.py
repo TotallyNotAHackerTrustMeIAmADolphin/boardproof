@@ -29,6 +29,7 @@ class Selection:
     open_before: Counter = field(default_factory=Counter)
     poured: frozenset[str] = frozenset()  # the left-out nets that are left to their pour
     report: dict = field(default_factory=dict)  # the answer's ``net_selection``
+    before_complete: bool = True  # KiCad's list before the route is whole and every entry names its net
 
     def router_nets(self) -> tuple[str, ...]:
         """The ``--nets`` of KiCadRoutingTools: the routed names when each reads as itself, else every net."""
@@ -50,26 +51,43 @@ class Selection:
 
     def counted_open(self, summary: dict) -> dict:
         """``summary`` for ranking: the connections of a left-out net that were open before do not count; those the
-        route opens (a pour that new tracks cut) do. A cut or unnamed list keeps the full count."""
+        route opens (a pour that new tracks cut) do. Without a whole list from before, no connection of a left-out net
+        counts, as which of them are new is not known; a cut or unnamed list after the route keeps the full count."""
         after = summary.get("open_links_by_net", {})
         if not self.left_out or not summary.get("open_nets_complete"):
             return summary
-        excused = sum(min(self.open_before[n], after.get(n, 0)) for n in self.left_out)
+        old = self.open_before if self.before_complete else after
+        excused = sum(min(old.get(n, 0), after.get(n, 0)) for n in self.left_out)
         names = [n for n in summary.get("open_nets", [])
-                 if n not in self.left_out or after.get(n, 0) > self.open_before[n]]
+                 if n not in self.left_out or after.get(n, 0) > old.get(n, 0)]
         return {**summary, "unconnected_count": summary.get("unconnected_count", 0) - excused, "open_nets": names}
 
     def note(self, summary: dict | None) -> str:
         """Sentences for the proposal's warning about the left-out nets."""
         after = (summary or {}).get("open_links_by_net") or {}
         said = ""
-        opened = sorted(n for n in self.left_out if after.get(n, 0) > self.open_before[n])
+        # More than a whole "before" list held is new, also when the list after is cut; without it nothing is claimed.
+        opened = sorted(n for n in self.left_out if self.before_complete and after.get(n, 0) > self.open_before[n])
         if opened:
             said += (f"This route OPENS connections of left-out net(s) {', '.join(opened)} (a pour that new tracks "
                      "cut): route again with route_poured_nets=True or finish them by hand. ")
-        if still := sorted(n for n in self.left_out if self.open_before[n]):
+        if self.left_out and not (self.before_complete and (summary or {}).get("open_nets_complete")):
+            said += (f"It is not known whether this route opened connections of the left-out net(s) "
+                     f"{', '.join(sorted(self.left_out))} (KiCad's list of open connections is cut off or an entry "
+                     "names no net): verify_board counts them. ")
+        if still := sorted(n for n in self.left_out if self.open_before[n] or after.get(n, 0)):
             said += f"Left out and still open, not counted as the router's failures: {', '.join(still)}. "
         return said
+
+
+def has_stored_fill(zone: Any) -> bool:
+    """A non-empty ``filled_polygon`` or legacy ``fill_segments`` in a raw zone node."""
+    for fill in zone.children:
+        if not fill.is_atom and fill.name in ("filled_polygon", "fill_segments"):
+            pts = raw_geometry.child(fill, "pts")
+            if pts is not None and any(not p.is_atom for p in pts.children):
+                return True
+    return False
 
 
 def poured_nets(root: Any) -> set[str]:
@@ -82,12 +100,7 @@ def poured_nets(root: Any) -> set[str]:
         attr = raw_geometry.child(zone, "attr")
         if attr is not None and raw_geometry.child(attr, "teardrop") is not None:
             continue
-        filled = False
-        for fill in zone.children:
-            if not fill.is_atom and fill.name in ("filled_polygon", "fill_segments"):
-                pts = raw_geometry.child(fill, "pts")
-                filled = filled or (pts is not None and any(not p.is_atom for p in pts.children))
-        if filled and (name := raw_geometry.net_name(zone, table)):
+        if has_stored_fill(zone) and (name := raw_geometry.net_name(zone, table)):
             found.add(name)
     return found
 
@@ -115,6 +128,7 @@ def select(root: Any, before: dict, nets: list[str] | None, skip_nets: list[str]
     open_before: Counter = Counter()
     ends: dict[str, list[str]] = {}
     unnamed = 0
+    cut = len(entries) >= drc_limits.list_limit("unconnected_items")
     for entry in entries:
         net = board.of_entry(entry)
         if net is None:
@@ -129,7 +143,6 @@ def select(root: Any, before: dict, nets: list[str] | None, skip_nets: list[str]
     to_pour: list[str] = []
     despite: list[dict] = []
     if pours and nets is None and not route_poured_nets:
-        cut = len(entries) >= drc_limits.list_limit("unconnected_items")
         if unclear := [n for n in pours if not open_before[n] and (cut or unnamed)]:
             why = "KiCad cut its list of open connections off" if cut else f"{unnamed} open connection(s) name no net"
             raise Refused(
@@ -138,6 +151,7 @@ def select(root: Any, before: dict, nets: list[str] | None, skip_nets: list[str]
         for net in pours:
             if open_before[net]:
                 despite.append({"net": net, "open_connections": open_before[net],
+                                **({"at_least": True} if cut or unnamed else {}),
                                 "open_at": ends[net][:OPEN_ENDS_NAMED]})
             else:
                 to_pour.append(net)
@@ -163,4 +177,4 @@ def select(root: Any, before: dict, nets: list[str] | None, skip_nets: list[str]
             "The pour does not join everything on these nets, so they are routed; open_at names the two ends of each "
             f"open connection KiCad lists (at most {OPEN_ENDS_NAMED} per net). skip_nets leaves them out.")
     return Selection(left_out=frozenset(left), routed=routed, open_before=open_before, poured=frozenset(to_pour),
-                     report=report)
+                     report=report, before_complete=not (cut or unnamed))
