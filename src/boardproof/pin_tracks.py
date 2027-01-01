@@ -161,23 +161,23 @@ def _one(board: _Board, spec: Mapping) -> tuple[list[dict], dict]:
     if layer is None:
         layer_from = "pads" if pads else "default"
         shared = list(board.layers)
+        why: list[str] = []
         for key, (pad, _) in pads.items():
-            on = []
+            on, refused = [], []
             for name in board.layers:
                 try:
                     _holds(pad, name, names[key])
                     on.append(name)
-                except _Refused:
-                    pass
+                except _Refused as exc:
+                    refused.append(str(exc))
+            why += [] if on else refused[:1]
             shared = [name for name in shared if name in on]
         if "F.Cu" in shared:
             layer = "F.Cu"
         elif len(shared) == 1:
             layer = shared[0]
         else:
-            raise _Refused(f"give layer: the copper layers proven for {' and '.join(names.values())} are {shared}")
-    if layer not in board.layers:
-        raise _Refused(f"layer {layer!r} is no copper layer of this board{spec_check.did_you_mean(layer, board.layers)}; it has {board.layers}")
+            raise _Refused("; ".join([f"give layer: the copper layers proven for {' and '.join(names.values())} are {shared}", *why]))
     for key, (pad, _) in pads.items():
         _holds(pad, layer, names[key])
 
@@ -185,8 +185,6 @@ def _one(board: _Board, spec: Mapping) -> tuple[list[dict], dict]:
     if width is None:
         width, name = board.width(net)
         width_from = f"net class {name}"
-    if round(width, 6) <= 0:
-        raise _Refused(f"width_mm {width!r} is below KiCad's resolution of 1 nm")
 
     ends = {key: board.local(pads[key][0].at_mm) if key in pads else (float(spec[key][0]), float(spec[key][1])) for key in ("from", "to")}
     stops = [ends["from"]]
@@ -195,13 +193,15 @@ def _one(board: _Board, spec: Mapping) -> tuple[list[dict], dict]:
         stops.append((round(last[0] + waypoint.get("dx", 0), 6), round(last[1] + waypoint.get("dy", 0), 6))
                      if isinstance(waypoint, Mapping) else (float(waypoint[0]), float(waypoint[1])))
     stops.append(ends["to"])
+    if not all(math.isfinite(v) for stop in stops for v in stop):
+        raise _Refused("the steps of via do not end at a finite point")
 
     points = [stops[0]]
     for i, (a, b) in enumerate(zip(stops, stops[1:], strict=False)):
         if math.dist(a, b) <= _EPS:
             raise _Refused(f"leg {i + 1} has no length: it starts and ends at {list(a)}")
         bend = spec.get("bend")
-        if bend is None:  # into a pad the straight part comes last
+        if bend is None:  # a leg into a named pad that does not start at one ends straight
             enters_pad = i == len(stops) - 2 and "to" in pads
             leaves_pad = i == 0 and "from" in pads
             bend = "diagonal_first" if enters_pad and not leaves_pad else "straight_first"

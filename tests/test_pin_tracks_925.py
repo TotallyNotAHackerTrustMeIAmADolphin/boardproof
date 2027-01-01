@@ -10,7 +10,7 @@ import pytest
 from mcp.server.mcpserver import MCPServer
 from PIL import Image
 
-from boardproof import drc_limits, kicad_cli, write_layer
+from boardproof import drc_limits, kicad_cli, track_edit, write_layer
 from boardproof.toolsets import diagnostics, routing
 from tests import test_courtyard_pad_forms as forms
 
@@ -161,3 +161,60 @@ def test_a_list_that_kicad_cut_off_is_not_all_of_them(tools, pcb, tmp_path, monk
     monkeypatch.setattr(drc_limits, "list_limit", lambda kind: 6)
     result = _plan(tools, pcb, tmp_path)
     assert result["status"] == "incomplete" and "cuts its list" in result["reason"]
+
+
+@pytest.mark.parametrize("more, words", [
+    ({"net": "N22"}, "net 'N22' is not on this board"),
+    ({"layer": "F.SilkS"}, "is no copper layer of this board"),
+    ({"width_mm": 1e-9}, "below KiCad's resolution"),
+    ({"via": [{"dx": 1e308}, {"dx": 1e308}]}, "do not end at a finite point"),
+])
+def test_a_spec_of_two_points_passes_the_checks_of_a_segment(tools, pcb, more, words):
+    before = pcb.read_bytes()
+    result = tools["add_traces"](str(pcb), [{"from": [1, 1], "to": [3, 1], **more}])
+    assert (result["ok"], result["code"]) == (False, "invalid_spec") and words in result["reason"], result
+    assert pcb.read_bytes() == before
+
+
+def test_the_bend_of_one_leg_from_pad_to_pad_and_from_a_point_into_a_pad(tools, pcb):
+    result = tools["add_traces"](str(pcb), [{"from": "U4.1", "to": "R1.1"}, {"from": [10, 10], "to": "R2.1"}])
+    assert [row["points"][1] for row in result["pin_tracks"]] == [[19.0, 15.0], [16.0, 16.0]]  # straight first; diagonal first
+
+
+def test_a_spec_partly_on_the_board_is_not_called_a_duplicate(tools, pcb):
+    assert tools["add_traces"](str(pcb), [{"from": [19.0, 12.5], "to": [19.0, 13.3], "net": "N1", "width_mm": 0.127}])["added"] == 1
+    result = tools["add_traces"](str(pcb), FAN[:1])
+    assert (result["added"], result["duplicates_skipped"], result["duplicates_partly_skipped"]) == (2, [], [0])
+    again = tools["add_traces"](str(pcb), FAN[:1])
+    assert (again["added"], again["duplicates_skipped"]) == (0, [0]) and "duplicates_partly_skipped" not in again
+
+
+def test_a_pad_whose_own_point_is_outside_its_copper_refuses(tools, tmp_path):
+    offset = _footprint("J1", (ORIGIN[0] + 30, ORIGIN[1] + 20), 0, ["pad", "'1", "smd", "rect", ["at", 0, 0], ["size", 1, 1],
+                        ["drill", ["offset", 2, 0]], ["layers", "'F.Cu"], ["net", "'N1"]])
+    pcb = _build(tmp_path / "b.kicad_pcb", offset)
+    assert "point of pad J1.1 is not proven" in tools["add_traces"](str(pcb), [{"from": "J1.1", "to": [1, 1]}])["reason"]
+
+
+_LINK = {"items": [{"pos": {"x": 1, "y": 1}}, {"pos": {"x": 2, "y": 2}}]}
+
+
+@pytest.mark.parametrize("report, words", [
+    (None, "the DRC did not run"),
+    ({"coordinate_units": "in", "unconnected_items": [_LINK], "ignored_checks": []}, "not one that is read"),
+    ({"coordinate_units": "mm", "unconnected_items": [_LINK, {"items": []}], "ignored_checks": []}, "have no two places"),
+])
+def test_a_drc_that_says_nothing_readable_makes_the_plan_incomplete(tools, pcb, tmp_path, monkeypatch, report, words):
+    def run_drc(*args, **kwargs):
+        if report is None:
+            raise kicad_cli.KicadCliError("boom")
+        return report
+
+    monkeypatch.setattr(kicad_cli, "run_drc", run_drc)
+    result = _plan(tools, pcb, tmp_path)
+    assert result["status"] == "incomplete" and words in result["reason"], result
+
+
+def test_a_board_without_a_known_frame_gets_no_plan(tools, pcb, tmp_path, monkeypatch):
+    monkeypatch.setattr(track_edit, "frame", lambda path: {"frame": "page", "origin_mm": None, "origin_problem": "why"})
+    assert _plan(tools, pcb, tmp_path)["code"] == "frame_unknown"

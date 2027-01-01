@@ -1783,10 +1783,11 @@ _PIN_TRACKS_RULE = (
     "A spec is a track from pad to pad, {from: \"U4.12\", to: \"R5.1\"}, or one straight segment {start, end}. "
     "from and to are each a pad name (reference.number) or a point [x, y]; via (optional) lists waypoints, each a point "
     "or a step from the point before ({dx: 1.2}), no copper via is placed. Each leg bends once at 45 degrees, the straight "
-    "part first and on the last leg into a named pad the diagonal first; bend (straight_first, diagonal_first, direct) sets all legs. "
+    "part first, except a leg into a named pad that does not start at one, which takes the diagonal first; bend (straight_first, diagonal_first, direct) sets all legs. "
     "For these specs net is the pads' net, width_mm is the net class width and layer is F.Cu where both pads are on "
     "it, else the one layer they share; pin_tracks names what was taken. Pads of different nets, a pad name that is not "
-    "one pad and anything else not proven refuse the whole call. A segment spec takes width_mm 0.25, layer F.Cu and no "
+    "one pad and anything else not proven refuse the whole call. duplicates_partly_skipped names such a spec of which "
+    "only some segments were new. A segment spec takes width_mm 0.25, layer F.Cu and no "
     "net when they are left out. "
 )
 
@@ -2855,8 +2856,9 @@ def _invalid_traces(reason: str, **extra: Any) -> dict:
     return {"status": "error", "ok": False, "code": "invalid_spec", "reason": f"{reason}; nothing was written", "added": 0, **extra}
 
 
-def _trace_specs_problem(specs: Any, path: Path, board: Any) -> str | None:
-    """Why the whole ``add_traces`` call is refused before the first track, or None (issue 638)."""
+def _trace_specs_problem(specs: Any, path: Path, board: Any, drawn: list[tuple[int, dict]] | None = None) -> str | None:
+    """Why the whole ``add_traces`` call is refused before the first track, or None (issue 638). Without ``drawn`` the specs
+    of one segment are checked; ``drawn``: (spec index, segment) of the pad-to-pad specs, each checked as such a spec."""
     from boardproof import pour_step
 
     try:
@@ -2879,11 +2881,12 @@ def _trace_specs_problem(specs: Any, path: Path, board: Any) -> str | None:
             found.append(f" has no length: start and end are both {list(ends[0])}")
         return found
 
-    if not isinstance(specs, (list, tuple)) or not any(map(pin_tracks.is_pin_spec, specs)):
-        return spec_check.problems(specs, _TRACE_SHAPE, "specs", empty=True, extra=on_this_board)
-    found = [p for i, v in enumerate(specs) if not pin_tracks.is_pin_spec(v)
-             and (p := spec_check.problem(v, _TRACE_SHAPE, f"specs[{i}]", on_this_board)) is not None]
-    return "; ".join(found[:10]) or None  # the pad-to-pad specs are checked where they are read
+    if drawn is None:
+        if not isinstance(specs, (list, tuple)) or not any(map(pin_tracks.is_pin_spec, specs)):
+            return spec_check.problems(specs, _TRACE_SHAPE, "specs", empty=True, extra=on_this_board)
+        drawn = [(i, v) for i, v in enumerate(specs) if not pin_tracks.is_pin_spec(v)]
+    found = [p for i, v in drawn if (p := spec_check.problem(v, _TRACE_SHAPE, f"specs[{i}]", on_this_board)) is not None]
+    return "; ".join(list(dict.fromkeys(found))[:10]) or None
 
 
 def _trace_report(board: Any, before: set[int], specs: list[dict], skipped: list[int]) -> dict:
@@ -2916,7 +2919,8 @@ def build(mcp: MCPServer) -> list[str]:
         from and to (both required) are each a pad name (reference.number) or a point [x, y]. via
         (optional) lists waypoints between them, each a point or a step from the point before, {"dx": 1.2}
         or {"dx": 1, "dy": -1}; no copper via is placed. Each leg bends once at 45 degrees: the straight
-        part comes first, on the last leg into a named pad the diagonal comes first; bend
+        part comes first, except on a leg into a named pad that does not start at one, where the diagonal
+        comes first; bend
         ("straight_first", "diagonal_first" or "direct", any angle) sets all legs. The track starts and
         ends at the pad's (at) point. net is the pads' net (a net given must be that one), width_mm the
         track width of the net's class, layer "F.Cu" where both pads are on it, else the one layer they
@@ -2935,7 +2939,8 @@ def build(mcp: MCPServer) -> list[str]:
         wrong type such as "0.4" for a number, a layer that is no copper layer of the board, a net
         the board does not have, a track without length. With more than 10 bad specs the first 10
         are named and the rest counted.
-        The answer lists tracks (count per width_mm and layer), defaults_used (which default was
+        The answer lists tracks (count per width_mm and layer), duplicates_partly_skipped (pad-to-pad
+        specs of which some segments were already on the board and only the others written), defaults_used (which default was
         taken, by how many specs and which), without_net (tracks written without a net) and
         duplicates_skipped (specs that are already on the board, not written again); look names the
         tool that draws the tracks.
@@ -2983,10 +2988,14 @@ def build(mcp: MCPServer) -> list[str]:
         if faults:
             more = f"; and {len(faults) - 10} more" if len(faults) > 10 else ""
             return _invalid_traces("; ".join(faults[:10]) + more)
+        of_pins = [(i, segment) for i, segment in segments if pin_tracks.is_pin_spec(specs[i])]
+        if of_pins and (reason := _trace_specs_problem(specs, path, board, of_pins)) is not None:
+            return _invalid_traces(reason)
         unchanged = copy.copy(board._sexp)  # the board before the new tracks: they are appended, the rest is shared
         unchanged.children = list(board._sexp.children)
         added = 0
-        skipped: list[int] = []
+        written_specs: set[int] = set()
+        there: list[int] = []  # a spec index per segment that is already on the board
         errors: list[dict] = []
         before = {id(c) for c in board._sexp.children}
         for i, spec in segments:
@@ -3002,12 +3011,17 @@ def build(mcp: MCPServer) -> list[str]:
                 errors.append({"index": i, "spec": spec, "error": str(exc)})
                 continue
             added += bool(drawn)
-            if not drawn and i not in skipped:  # kicad_tools skips an exact duplicate of copper already on the board
-                skipped.append(i)
+            if drawn:
+                written_specs.add(i)
+            else:  # kicad_tools skips an exact duplicate of copper already on the board
+                there.append(i)
         if errors:
             return _invalid_traces("; ".join(f"specs[{e['index']}]: {e['error']}" for e in errors[:10]), errors=errors)
 
+        skipped = [i for i in dict.fromkeys(there) if i not in written_specs]
         report = _trace_report(board, before, specs, skipped)
+        if partly := [i for i in dict.fromkeys(there) if i in written_specs]:
+            report["duplicates_partly_skipped"] = partly
         if pin_rows:
             report["pin_tracks"] = pin_rows
         copper: dict = {}
