@@ -857,7 +857,7 @@ def written(tmp_path_factory) -> dict:
     tmp = tmp_path_factory.mktemp("written")
     pcb, found, _before = _ready(tmp)
     entry = tpp._PENDING.claim(found["revision_token"], pcb, drift_reason="")[0]
-    state = tpp._write(pcb, entry, tmp / "copy", None, None)
+    state = tpp._write(pcb, entry, tmp / "copy", None)
     return state | {"report": kicad_cli.run_drc(state["pcb"])}
 
 
