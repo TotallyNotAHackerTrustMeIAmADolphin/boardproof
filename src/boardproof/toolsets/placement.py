@@ -625,18 +625,22 @@ def _off_board(area: Any, source: Any, result: Any, specs: list[dict], touched: 
 
 
 _COPPER_RULE = (
-    "What the change does to copper is in copper_hits (per part, one record per pair of items, each with finding (short, clearance_fault or not_judged), layers, distance_mm, touches (copper on copper) and touches_hole), copper_counts (each pair once), "
-    "lost_connections and zone_refill, with copper_check and copper_summary; what the board had before is not counted. "
-    "status is incomplete when any of them holds something or the copper was not fully checked (a connection through a "
-    "zone fill is not judged). Not checked: board edge clearance, keepouts, hole-to-hole, net ties, copper graphics. The "
-    "check takes seconds on a small board and can take about a minute on a very large one; check_copper=false skips it "
-    "(status incomplete).")
+    "Keep check_copper on: when a moved pad lands on a via of another net, KiCad's DRC can report no error, so the short can stay unseen. "
+    "The answer leads with copper_shorts when there are any (reference, pad, net, item, item_net, item_id; the first 50 without detail=true), "
+    "then copper_summary, copper_counts (each pair once), lost_connections_count, zone_refill_count and copper_check; what the board had "
+    "before is not counted. detail=true adds copper_hits (per part, one record per pair of items, each with finding (short, clearance_fault "
+    "or not_judged), layers, distance_mm, touches (copper on copper) and touches_hole), lost_connections, zone_refill and every reason; "
+    "without it they are in the file copper_full_lists.path names (in the answer when no file can be written). "
+    "status is incomplete when anything is found or the copper was not fully checked (a connection through a zone fill is not judged). "
+    "Not checked: board edge clearance, keepouts, hole-to-hole, net ties, copper graphics. The check takes seconds on a small board and "
+    "can take about a minute on a very large one; check_copper=false skips it (status incomplete): copper_summary says first that copper "
+    "was not checked and, when above zero, how many tracks and vias lie under the pads of the moved parts.")
 
 
-def _posed_or_none(path: Path, root: Any, targets: dict[str, tuple[float, float, float]], check: bool) -> Any:
+def _posed_or_none(path: Path, root: Any, targets: dict[str, tuple[float, float, float]]) -> Any:
     """The board with the proposed poses, in memory; None when it cannot be built (the copper report then says so)."""
     try:
-        return placement_anchor.posed_tree(path, targets, root) if check else None
+        return placement_anchor.posed_tree(path, targets, root)
     except Exception:  # noqa: BLE001
         return None
 
@@ -880,9 +884,9 @@ def build(mcp: MCPServer) -> list[str]:
         the file: position, rotation, side and net of every flipped pad, and every other item unchanged; a mismatch is
         write_not_verified and the board stays untouched. Tracks and vias do not move with the footprint.
 
-        What the call does to copper is in copper_hits (one record per pair of items: short, clearance_fault or not_judged),
-        lost_connections and zone_refill, with copper_check and copper_summary; status is then incomplete, and
-        so it is when the copper was not fully checked. check_copper=false skips the check (status incomplete).
+        What the call does to copper leads the answer: copper_shorts, copper_summary and counts, with copper_check;
+        detail=true adds copper_hits, lost_connections and zone_refill. status is incomplete when anything is found
+        or the copper was not fully checked. check_copper=false skips the check (status incomplete).
 
         All specs are checked before the first change, and one of these refuses the whole call with
         nothing written: an unknown key, a layer or side that is neither of the two or that contradict each other, or a
@@ -1025,9 +1029,9 @@ def build(mcp: MCPServer) -> list[str]:
             if decoupling_copper.damaged(copper):
                 status = decoupling_copper.INCOMPLETE
         return {
+            **copper,
             "status": status,
             **collision,
-            **copper,
             **output_detail.counted("placed", placed, full),
             **output_detail.counted("moved", moved, full),
             **(output_detail.listing("flipped", [
@@ -1425,14 +1429,14 @@ def build(mcp: MCPServer) -> list[str]:
         if placement_anchor.collisions(new_boxes, parts, path):
             return {**frame, "status": "error", "code": "internal_check_failed", "reason": "proposed courtyards overlap: nothing was proposed"}
 
-        posed = _posed_or_none(path, root, {r: (_nm(x + origin[0]), _nm(y + origin[1]), a) for r, (x, y, a) in proposed.items()}, check_copper)
+        posed = _posed_or_none(path, root, {r: (_nm(x + origin[0]), _nm(y + origin[1]), a) for r, (x, y, a) in proposed.items()})
         copper = decoupling_copper.of_change(path, root, posed, set(proposed), check=check_copper, detail=detail)
         _evict_stale_pending_placements()
         token = checkpoint.register_token(uuid.uuid4().hex, "placement", time.time, _PENDING_PLACEMENT_TTL_SECONDS)
         _PENDING_PLACEMENTS[token] = (pcb_path, proposed, time.time() + _PENDING_PLACEMENT_TTL_SECONDS, state)
         return {
-            "status": decoupling_copper.INCOMPLETE if decoupling_copper.damaged(copper) else "pending_confirmation",
             **copper,
+            "status": decoupling_copper.INCOMPLETE if decoupling_copper.damaged(copper) else "pending_confirmation",
             "revision_token": token,
             "proposed_positions": {ref: {"x": x, "y": y, "rotation": r} for ref, (x, y, r) in proposed.items()},
             "locked_skipped": locked_skipped,
@@ -1538,9 +1542,9 @@ def build(mcp: MCPServer) -> list[str]:
                 _PENDING_PLACEMENTS[revision_token] = entry  # nothing was written: the token stays valid
                 return locked
             return {"status": "incomplete", "reason": f"failed to apply proposal: {exc}", **(fields or _frame_fields(path))}
-        copper = decoupling_copper.of_change(path, root, _raw_or_none(path) if check_copper else None, set(proposed),
+        copper = decoupling_copper.of_change(path, root, _raw_or_none(path), set(proposed),
                                              check=check_copper, detail=detail)
-        return {"status": decoupling_copper.INCOMPLETE if decoupling_copper.damaged(copper) else "confirmed", **copper,
+        return {**copper, "status": decoupling_copper.INCOMPLETE if decoupling_copper.damaged(copper) else "confirmed",
                 "applied": list(proposed.keys()), "not_measured": sorted(not_measured), **_frame_fields(path)}  # the file as written
 
     @_fail_closed
@@ -1639,7 +1643,7 @@ def build(mcp: MCPServer) -> list[str]:
         _evict_stale_pending_placements()
         token = checkpoint.register_token(uuid.uuid4().hex, "placement", time.time, _PENDING_PLACEMENT_TTL_SECONDS)
         _PENDING_PLACEMENTS[token] = (pcb_path, proposed, time.time() + _PENDING_PLACEMENT_TTL_SECONDS, state)
-        copper = decoupling_copper.of_change(path, root, _posed_or_none(path, root, {r: delta[r] for r in proposed}, check_copper),
+        copper = decoupling_copper.of_change(path, root, _posed_or_none(path, root, {r: delta[r] for r in proposed}),
                                              set(proposed), check=check_copper, detail=detail)
         reported_illegal = report.get("illegal") if isinstance(report.get("illegal"), list) else []
         moved_refs = set(proposed)
@@ -1647,9 +1651,9 @@ def build(mcp: MCPServer) -> list[str]:
             root, lambda blind: [turned.get(p.reference, p)
                                  for p in placement_anchor.read_parts(root, unmeasured=blind)], moved_refs, path), detail)
         return {
+            **copper,
             "status": decoupling_copper.INCOMPLETE if decoupling_copper.damaged(copper) else "pending_confirmation",
             **collision,
-            **copper,
             "revision_token": token,
             "changed": True,
             "proposed_positions": {r: {"x": x, "y": y, "rotation": a} for r, (x, y, a) in proposed.items()},
@@ -1753,7 +1757,7 @@ def build(mcp: MCPServer) -> list[str]:
             placement_anchor.collision_report(root, after_root, set(proposed), path), detail)
         copper = decoupling_copper.of_change(path, root, after_root, set(proposed),
                                              check=check_copper, detail=detail)
-        return {"status": decoupling_copper.INCOMPLETE if decoupling_copper.damaged(copper) else "confirmed", **copper,
+        return {**copper, "status": decoupling_copper.INCOMPLETE if decoupling_copper.damaged(copper) else "confirmed",
                 "applied": list(proposed.keys()), **collision, "drc_before": drc_before,
                 "drc_after": _drc_counts(path), "note": GATE_NOTE, **fields}
 

@@ -41,7 +41,7 @@ def test_add_traces_writes_local_plus_outline_corner_without_float_artefacts(tin
     )
     # the demo draws copper text and graphics, which the copper check does not measure (issue 894)
     assert result["status"] == "incomplete" and result["added"] == 1, result
-    assert result["copper_check"]["status"] == "incomplete" and not result["copper_hits"], result["copper_check"]
+    assert result["copper_check"]["status"] == "incomplete" and not any(result["copper_counts"].values()), result["copper_check"]
     assert result["origin_mm"] == [56.5, 53.5]
     new = [s for s in _raw_segments(tiny_tapeout.read_text(encoding="utf-8")) if s not in before]
     assert new == [("125", "169.9", "126.6", "169.9")]

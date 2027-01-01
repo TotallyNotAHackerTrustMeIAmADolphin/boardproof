@@ -15,7 +15,8 @@ and vias):
 
 ``lost_connections`` and ``zone_refill`` are None when the copper could not be read: unknown, never "none".
 
-``of_change`` is the same as answer fields for a tool; ``damaged`` says whether the answer's status must be
+``of_change`` is the same as answer fields for a tool (issue 929): the shorts and counts, with the complete lists in the
+answer on ``detail=True`` and else in a file it names; ``damaged`` says whether the answer's status must be
 ``INCOMPLETE``, the one word of every such tool. Only a complete check that found nothing keeps the tool's own word.
 Rows name an item under ``id``, not ``uuid``: ``check_changed_copper`` takes every ``uuid`` of a confirm result as a
 changed item.
@@ -28,11 +29,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from boardproof import changed_copper, raw_geometry
+from boardproof import changed_copper, output_detail, raw_geometry
 
 _TOUCH = 1e-6  # mm
 INCOMPLETE = "incomplete"  # the status of a change that breaks copper, or whose copper was not fully checked
-ROW_CAP = 50  # rows of copper_hits and of lost_connections in an answer without detail=true
+ROW_CAP = 50  # rows of copper_shorts in an answer without detail=true
+_NAMES = 20  # references named in one sentence of copper_summary
+_REASONS = 3  # reasons of copper_check in an answer without detail=true
 SKIPPED = "skipped: check_copper=false"
 _COPPER = ("track", "arc", "via")
 
@@ -258,9 +261,9 @@ def _record(mine: dict, other: dict, rows: list[tuple[dict, bool]]) -> dict:
 
 
 def _new_hits(src: Path, root_before: Any, found: dict, moved: set[str], selected: set[str],
-              uuids: dict[str, str]) -> tuple[dict[str, list[dict]], dict[str, int]]:
+              uuids: dict[str, str], shorts: list[dict] | None = None) -> tuple[dict[str, list[dict]], dict[str, int]]:
     """The records of the pairs with a finding the board did not have before, listed under each changed part or new item
-    of the pair, and their counts, each pair once."""
+    of the pair, and their counts, each pair once. ``shorts`` gets one row per pair counted as a short."""
     pairs = _pairs(found, selected)
     if pairs:  # only then is the board as it was measured too; if that fails, every pair stays
         old = _check(src, root_before, moved, [], {})
@@ -272,12 +275,19 @@ def _new_hits(src: Path, root_before: Any, found: dict, moved: set[str], selecte
     counts = Counter()
     for rows in pairs.values():
         a, b = rows[0][0]["changed"], rows[0][0]["other"]
+        told = False
         for mine, other in ((a, b), (b, a)):
             if mine["uuid"] not in selected:
                 continue
             record = _record(mine, other, rows)
             name = (mine["owner"] or "").rsplit(" pad ", 1)[0] if mine["kind"] == "pad" else uuids[mine["uuid"]]
             hits.setdefault(name, []).append(record | {"id": uuids[record["id"]]})
+            if shorts is not None and not told and record["finding"] == "short":
+                who = ({"reference": name, "pad": mine["owner"].rsplit(" pad ", 1)[-1]} if mine["kind"] == "pad"
+                       else {"new_item": uuids[mine["uuid"]]})
+                shorts.append(who | {"net": mine["net"], "item": other["owner"] or other["kind"], "item_net": other["net"],
+                                     "item_id": uuids[other["uuid"]]})
+                told = True
         counts[record["finding"]] += 1
         counts["also_touching_a_hole"] += record["touches"] and record["touches_hole"]
     return hits, {"shorts": counts["short"], "clearance_faults": counts["clearance_fault"],
@@ -294,7 +304,8 @@ def _said(item: Any) -> tuple:
     return item.kind, "" if item.uuid.startswith("no-uuid-") else item.uuid, item.owner, item.net
 
 
-def report(src: Path, root_before: Any, root_after: Any, moved: set[str], key_name: str = "capacitor") -> dict:
+def report(src: Path, root_before: Any, root_after: Any, moved: set[str], key_name: str = "capacitor",
+           shorts: list[dict] | None = None) -> dict:
     """See the module docstring. ``src`` gives the project and the custom rules; both trees are only read. ``moved``
     holds the references of the moved, flipped and added footprints; new tracks and vias are found by comparing."""
     try:
@@ -321,72 +332,148 @@ def report(src: Path, root_before: Any, root_after: Any, moved: set[str], key_na
             out["copper_hits"] = None
         else:
             out["copper_check"] = {"status": found["status"], "reasons": found["incomplete_reasons"]}
-            out["copper_hits"], out["copper_counts"] = _new_hits(src, root_before, found, moved, set(keys), uuids)
+            out["copper_hits"], out["copper_counts"] = _new_hits(src, root_before, found, moved, set(keys), uuids,
+                                                                    shorts)
     except Exception as exc:  # noqa: BLE001 - unread copper is no check at all
         return _unread(f"could not read the copper: {exc}")
     return out
 
 
 def damaged(out: dict) -> bool:
-    """Whether the change of these fields may not be read as all is well: a new finding, or not fully checked."""
-    return (out["copper_check"]["status"] != "complete" or bool(out["copper_hits"]) or bool(out["lost_connections"])
-            or bool(out["zone_refill"]))
+    """Whether the change of these fields may not be read as all is well: a new finding, or not fully checked. It takes the
+    fields of ``report`` and of ``of_change`` in both forms."""
+    listed = ("copper_hits", "lost_connections", "zone_refill", "lost_connections_count", "zone_refill_count")
+    return (out["copper_check"]["status"] != "complete" or any(out.get(k) for k in listed)
+            or any((out.get("copper_counts") or {}).values()))
 
 
-def _summary(out: dict, key_name: str) -> str:
+def under_pads(root: Any, moved: set[str]) -> dict[str, int]:
+    """How many tracks (arcs too) and vias have copper under a pad of the moved footprints, on whatever net. No rule is
+    read and nothing is judged. Where several footprints share a reference, the first one is the one that moved."""
+    import copy
+
+    import shapely
+
+    first: dict[str, Any] = {}
+    for node in root.children:
+        if not node.is_atom and node.name == "footprint":
+            first.setdefault(raw_geometry.reference_of(node), node)
+    if missing := moved - set(first):
+        raise raw_geometry.RawGeometryError(f"not found on the board: {sorted(missing)}")
+    mine = {id(first[ref]) for ref in moved}
+    less = copy.copy(root)  # without what is not asked about: the other footprints and the zones
+    less.children = [c for c in root.children if c.is_atom or (c.name != "zone" and (c.name != "footprint" or id(c) in mine))]
+    items = changed_copper._read_items(less, [])[0].values()
+    routed = [item for item in items if item.kind in _COPPER]
+    shapes = [(at, layer, core, r) for at, item in enumerate(routed) for layer, core, r in item.shapes]
+    found: set[int] = set()
+    if shapes:
+        tree = shapely.STRtree([core for _, _, core, _ in shapes])
+        widest = max(r for *_, r in shapes)
+        for pad in (item for item in items if item.kind == "pad"):
+            for layer, core, r in pad.shapes:
+                x0, y0, x1, y1 = core.bounds
+                reach = r + widest + _TOUCH
+                for i in tree.query(shapely.box(x0 - reach, y0 - reach, x1 + reach, y1 + reach)):
+                    at, on, other, rb = shapes[i]
+                    if on == layer and core.distance(other) - r - rb <= _TOUCH:
+                        found.add(at)
+    vias = sum(routed[at].kind == "via" for at in found)
+    return {"tracks": len(found) - vias, "vias": vias}
+
+
+def _named(names: Any) -> str:
+    names = sorted(names)
+    more = f" and {len(names) - _NAMES} more" if len(names) > _NAMES else ""
+    return ", ".join(names[:_NAMES]) + more
+
+
+def _summary(out: dict, key_name: str, detail: bool) -> str:
     check, hits, lost = out["copper_check"], out["copper_hits"], out["lost_connections"]
+    where = lambda name: f" ({name})" if detail else ""  # noqa: E731 - the short answer has no such list
     text = []
-    if check["status"] != "complete":
-        why = "; ".join(str(r) for r in check["reasons"][:3])
-        text.append(f"Copper was NOT checked: {why}." if check["status"] == "not_checked" else
-                    f"The copper check is incomplete: {why}.")
     if hits:
         counts = out["copper_counts"]
         text.append(f"New or worse: {counts['shorts']} short(s), {counts['clearance_faults']} clearance fault(s) and "
-                    f"{counts['not_judged']} contact(s) not judged at {', '.join(sorted(hits))} (copper_hits).")
+                    f"{counts['not_judged']} contact(s) not judged at {_named(hits)}{where('copper_hits')}.")
         if counts["not_judged"]:
             text.append("Not judged means that copper may touch and it was not decided whether that is a short: for example a "
                         "track or via without a net (KiCad gives it the net it touches), a pad measured by a box round its "
                         "copper, or a value that was not resolved (see rule_dependent and reason).")
         if counts["also_touching_a_hole"]:
             text.append(f"{counts['also_touching_a_hole']} of these pairs also touch a hole (touches_hole).")
+    if check["status"] == "not_checked":
+        why = "; ".join(str(r) for r in check["reasons"][:_REASONS])
+        text.insert(0, f"Copper was NOT checked: {why}.")
+    elif check["status"] != "complete":
+        text.append("The copper check is incomplete (copper_check.reasons).")
     if lost:
-        text.append(f"Connections are lost at {', '.join(sorted({r[key_name] for r in lost}))} (lost_connections).")
+        text.append(f"Connections are lost at {_named({r[key_name] for r in lost})}{where('lost_connections')}.")
     elif lost is None:
         text.append("Which connections are lost is unknown.")
     if out["zone_refill"]:
-        text.append(f"{len(out['zone_refill'])} zone(s) need a refill; a connection through a fill is not judged (zone_refill).")
+        text.append(f"{len(out['zone_refill'])} zone(s) need a refill; a connection through a fill is not judged"
+                    f"{where('zone_refill')}.")
     return " ".join(text) or "No new short, clearance fault or lost connection was found."
+
+
+def _skipped(root_after: Any, moved: set[str]) -> dict:
+    """The fields of a call with ``check_copper=false``: that nothing was checked, and how much lies under the moved pads."""
+    out = _unread(SKIPPED)
+    text = "Copper was NOT checked (check_copper=false): shorts, clearance faults and lost connections are unknown."
+    if moved:
+        try:
+            if root_after is None:
+                raise ValueError("the changed board could not be read")
+            count = under_pads(root_after, moved)
+        except Exception as exc:  # noqa: BLE001 - an uncounted board is said, never read as nothing there
+            text += f" The tracks and vias under the moved pads could not be counted ({exc})."
+        else:
+            if any(count.values()):
+                out["tracks_and_vias_under_moved_pads"] = count
+                text += (f" {count['tracks']} track(s) and {count['vias']} via(s) lie under the pads of the moved parts; "
+                         "call with check_copper on to have copper checked.")
+    return {"copper_summary": text, **out}
 
 
 def of_change(src: Path, root_before: Any, root_after: Any, moved: set[str], *, check: bool = True,
               detail: bool = False) -> dict:
-    """The answer fields of a tool for its own change: ``report`` under the key ``reference``, with ``copper_summary``.
-    ``root_after`` None: the changed board could not be read. ``check`` False: the caller asked to skip it."""
+    """The answer fields of a tool for its own change, from ``report`` under the key ``reference``. The shorts and
+    ``copper_summary`` come first. ``detail`` False: counts instead of ``copper_hits``, ``lost_connections`` and
+    ``zone_refill``, which go to a file outside the project (the board is written by then, so a second call would not
+    find them again); without a file the answer keeps them. ``root_after`` None: the changed board could not be read.
+    ``check`` False: the caller asked to skip it."""
     if not check:
-        out = _unread(SKIPPED)
-    elif root_before is None or root_after is None:
+        return _skipped(root_after, moved)
+    shorts: list[dict] = []
+    if root_before is None or root_after is None:
         out = _unread("the board before and after the change could not both be read")
     elif not moved and routed_copper(root_before) == routed_copper(root_after):  # no part moved, no copper added
         out = {"copper_check": {"status": "complete", "reasons": []}, "copper_hits": {}, "lost_connections": [], "zone_refill": []}
     else:
-        out = report(src, root_before, root_after, moved, "reference")
-    if check:
-        out["copper_check"]["skip_with"] = "check_copper=false"
-    out["copper_summary"] = _summary(out, "reference")
-    total = {"copper_hits": sum(map(len, (out["copper_hits"] or {}).values())),
-             "lost_connections": sum(len(r["items"]) for r in out["lost_connections"] or [])}
-    if not detail and max(total.values()) > ROW_CAP:
-        hits, left = {}, ROW_CAP
-        for name, rows in (out["copper_hits"] or {}).items():
-            if left > 0:
-                hits[name], left = rows[:left], left - len(rows[:left])
-        lost, left = [], ROW_CAP
-        for row in out["lost_connections"] or []:
-            if left > 0:
-                lost.append({**row, "items": row["items"][:left]})
-                left -= len(lost[-1]["items"])
-        out |= {"copper_hits": None if out["copper_hits"] is None else hits,
-                "lost_connections": None if out["lost_connections"] is None else lost,
-                "copper_rows_cut": {**total, "shown": ROW_CAP, "note": "detail=true lists every row"}}
-    return out
+        out = report(src, root_before, root_after, moved, "reference", shorts)
+    out["copper_check"]["skip_with"] = "check_copper=false"
+    lead = {"copper_shorts": shorts} if shorts else {}
+    full = {**lead, "copper_summary": _summary(out, "reference", True), **out}
+    if detail:
+        return full
+    hits, lost, zones = out["copper_hits"], out["lost_connections"], out["zone_refill"]
+    reasons = out["copper_check"]["reasons"]
+    short: dict = {}
+    if shorts:
+        short |= {"copper_shorts": shorts[:ROW_CAP], "copper_shorts_count": len(shorts)}
+        if len(shorts) > ROW_CAP:
+            short["copper_shorts_truncated"] = True
+    short["copper_summary"] = _summary(out, "reference", False)
+    if "copper_counts" in out:
+        short["copper_counts"] = out["copper_counts"]
+    short["lost_connections_count"] = None if lost is None else sum(len(r["items"]) for r in lost)
+    short["zone_refill_count"] = None if zones is None else len(zones)
+    short["copper_check"] = {**out["copper_check"], "reasons": reasons[:_REASONS], "reasons_count": len(reasons)}
+    if hits or lost or zones or len(reasons) > _REASONS:
+        kept = output_detail.keep_complete(full, src.parent)
+        if "path" not in kept:
+            return {**full, "copper_full_lists": kept}
+        short["copper_full_lists"] = {**kept, "holds": "copper_hits, lost_connections, zone_refill and every reason"}
+        short["copper_summary"] += " The full lists are in the file copper_full_lists.path names."
+    return short
