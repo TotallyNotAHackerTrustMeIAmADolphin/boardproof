@@ -2948,6 +2948,8 @@ def _freerouting_attempt(
         kept = (f" The router's session file is kept: {failed.session_file}" if failed.session_file
                 else " The router's session file could not be kept.")
         failed.args = (f"{_dropped_prefix(log.get('environment_dropped'))}{failed}.{kept}",)
+        if failed is exc:
+            raise  # keeps its own cause
         raise failed from exc
     return {"freerouting_log": log, **imported}
 
@@ -3409,8 +3411,8 @@ def build(mcp: MCPServer) -> list[str]:
         saved board.
 
         A track or via of the session that equals one on the board or another new
-        one, and a length-0 track at the end of an at least as wide one, are not
-        written; `ses_import.copper_left_out` names each. An item that only one of
+        one, and a length-0 track at the end of an at least as wide one of its net
+        and layer, are not written; `ses_import.copper_left_out` names each. An item that only one of
         two readers of the imported board has refuses the import
         (`copper_only_one_reader_has`). A refused import names the kept session
         file in `session_file`.
@@ -3551,7 +3553,8 @@ def build(mcp: MCPServer) -> list[str]:
         never rewrites them. As with propose_route_with_freerouting, a board
         saved while Freerouting runs is refused with
         `code: board_changed_during_routing` and no proposal. Copper left out of the
-        session and a refused import answer as there, per attempt (`attempts`).
+        session and a refused import answer as there, per attempt (`attempts`);
+        with `board_changed_during_routing` the `session_file` is at the top level.
 
         `java_path` (optional): an existing java executable to run Freerouting with. Without it java
         is looked up in JAVA_PATH, JAVA_HOME, PATH, `.tools` of the boardproof checkout and the install folders;

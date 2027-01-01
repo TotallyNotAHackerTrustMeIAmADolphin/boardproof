@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import importlib.util
 import shutil
+import tempfile
 import subprocess
 from pathlib import Path
 
@@ -40,6 +41,12 @@ KICAD_SPECCTRA = routing_toolset.kicad_specctra_availability()
 needs_kicad_python = pytest.mark.skipif(
     not KICAD_SPECCTRA["available"], reason=f"KiCad's bundled Python is not usable here: {KICAD_SPECCTRA['reason']}"
 )
+
+
+@pytest.fixture(autouse=True)
+def _kept_sessions_go_with_the_test(tmp_path, monkeypatch):
+    """A refused import keeps its session in the temp folder (issue 943); here that is ``tmp_path``."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
 
 
 def _stage_rung2(kicad_demo, tmp_path: Path) -> Path:
@@ -890,6 +897,21 @@ def test_a_retry_attempt_whose_specs_are_not_the_routed_copys_is_refused_at_the_
     assert {i["only"] for i in attempt["copper_only_one_reader_has"]} == {"raw diff", "route_delta"}
     shutil.rmtree(Path(attempt["session_file"]).parent)
     assert set(routing_toolset._PENDING_ROUTES) == pending and stress_board.read_bytes() == before
+
+
+@needs_kicad_python
+def test_a_retry_attempt_whose_trial_write_is_not_the_routed_copys_records_write_not_verified(
+        stress_board, monkeypatch):
+    _fake_freerouting(monkeypatch, _session(_GOOD))
+    _writer_shifts_one_trace_end(monkeypatch)
+    before = stress_board.read_bytes()
+
+    result = _tools()["propose_route_with_retry"](str(stress_board))
+
+    assert result["status"] == "incomplete", result
+    assert result["attempts"][0]["code"] == "write_not_verified", result["attempts"]
+    assert "not the routed copy's" in result["attempts"][0]["error"]
+    assert stress_board.read_bytes() == before
 
 
 # --- what the board digest covers (delta review 1, finding 2) ------------------------------------
