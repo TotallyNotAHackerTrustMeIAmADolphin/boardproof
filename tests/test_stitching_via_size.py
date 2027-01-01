@@ -176,11 +176,19 @@ def test_a_picked_via_counts_for_the_next_but_asks_no_clearance_of_its_own_net(t
     assert pick("GND", [(149.27, 87.12)], 0.6, 0.3) == 0  # 0.05 mm of copper, 0.35 mm between the holes
 
 
-@pytest.mark.parametrize(("condition", "second"), [("", None), ("A.Type == 'Pad' && B.Type == 'Pad'", 0)])
-def test_only_an_unconditioned_hole_to_hole_rule_takes_points(tmp_path: Path, condition: str, second: int | None) -> None:
-    pick = sv._picker(_board(tmp_path, rules=_rule("far", "hole_to_hole", "(min 1mm)", condition)))
+def test_a_conditioned_hole_to_hole_rule_counts_as_if_it_held(tmp_path: Path) -> None:
+    pick = sv._picker(_board(tmp_path, rules=_rule("far", "hole_to_hole", "(min 1mm)", "A.Type == 'Pad' && B.Type == 'Pad'")))
     assert pick("GND", [(148.62, 87.12)], 0.6, 0.3) == 0
-    assert pick("GND", [(149.27, 87.12)], 0.6, 0.3) == second
+    assert pick("GND", [(149.27, 87.12)], 0.6, 0.3) is None
+
+
+def test_a_conditioned_edge_rule_counts_as_if_it_held_and_the_reason_says_so(tmp_path: Path) -> None:
+    rules = _rule("edge", "edge_clearance", "(min 12mm)", "A.Type == 'Via'")
+    proposal = _propose(_board(tmp_path, rules=rules), tmp_path)
+    assert proposal["status"] == "nothing_to_do", proposal
+    assert "as if it always held" in proposal["areas_without_via"][0]["reason"], proposal
+    assert f"the {zone_islands.MAX_PICKS} deepest" in proposal["areas_without_via"][0]["reason"], proposal
+    assert "as if it always held" in sv.SIZE_SENTENCE
 
 
 def test_two_vias_are_crowded_by_the_larger_one() -> None:
