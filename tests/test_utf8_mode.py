@@ -200,7 +200,9 @@ def test_drc_of_a_board_saved_in_a_code_page_still_comes_from_kicad_cli(board):
     faults.rewrite_bytes(board, lambda data: data.replace(TEXT.encode(), "Ü".encode("cp1252")))
     before = board.read_bytes()
     _, answer = serve(MODULE, ("load_toolset", {"name": "verification"}), ("pcb_run_drc", {"pcb_path": str(board)}))
-    assert answer["status"] == "complete", answer
+    # issue 927: the nets of an unreadable file cannot be compared with KiCad's, so the run does not read as clean
+    assert answer["status"] == "incomplete" and "NOT compared" in answer["net_warning"], answer
+    assert answer["net_comparison"]["status"] == "not_compared" and "violation_count" in answer
     assert "raw board could not be read" in json.dumps(answer)
     assert board.read_bytes() == before
 
