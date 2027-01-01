@@ -24,7 +24,7 @@ def test_the_routing_guide_states_the_goal_then_the_router_then_the_hand_work() 
     main, routing = _text("SKILL.md"), _text("routing.md")
     assert main.lower().index(GOAL) < main.index("## The order")
     assert routing.lower().index(GOAL) < routing.index("propose_route_with_retry")
-    assert main.index("The router does the bulk") < main.index(START) < main.index("**The hand work:**")
+    assert main.index("the router does the bulk") < main.index(START) < main.index("**The hand work:**")
     assert "writing a router, instead of finishing by hand is the known mistake" in main
     for text in (main, routing):
         assert "eye for hand routing" in text and "`render_board_routing`" in text
