@@ -51,8 +51,8 @@ class Selection:
     def counted_open(self, summary: dict) -> dict:
         """``summary`` for ranking: the connections of a left-out net that were open before do not count; those the
         route opens (a pour that new tracks cut) do. A cut or unnamed list keeps the full count."""
-        after = summary.get("open_links_by_net")
-        if not self.left_out or after is None or not summary.get("open_nets_complete"):
+        after = summary.get("open_links_by_net", {})
+        if not self.left_out or not summary.get("open_nets_complete"):
             return summary
         excused = sum(min(self.open_before[n], after.get(n, 0)) for n in self.left_out)
         names = [n for n in summary.get("open_nets", [])
@@ -143,7 +143,7 @@ def select(root: Any, before: dict, nets: list[str] | None, skip_nets: list[str]
                 to_pour.append(net)
         left |= set(to_pour)
     routed = tuple(sorted(known - left))
-    if not routed:
+    if not routed and left:
         raise Refused("every net of the board is left out, so there is nothing to route")
 
     report: dict = {}

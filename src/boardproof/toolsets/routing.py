@@ -1791,7 +1791,7 @@ def _open_nets(pcb_path: str | Path, report: dict) -> dict:
     unknown = nets.count(None)
     complete = len(entries) < drc_limits.list_limit("unconnected_items") and not unknown
     return {"open_nets": sorted({n for n in nets if n}), "open_links_net_unknown": unknown, "open_nets_complete": complete,
-            "open_links_by_net": dict(Counter(n for n in nets if n))}
+            **({"open_links_by_net": dict(counts)} if (counts := Counter(n for n in nets if n)) else {})}
 
 
 def _open_note(path: Path, summary: dict | None) -> str:
