@@ -457,7 +457,8 @@ def _tables_class() -> type:
 
         def __init__(self, project_dir: Path) -> None:
             self.project_dirs, self.project_dir = [project_dir], project_dir
-            version = re.match(r"(\d+)\.(\d+)", kicad_cli._run(["version"]).stdout.strip())
+            # the answer asked once per process: verify_board reads the tables too (issue 939), and it adds no run of its own
+            version = re.match(r"(\d+)\.(\d+)", kicad_cli._version_of(kicad_cli.find_kicad_cli()))  # noqa: SLF001
             if not version:
                 raise footprint_proof.Unproven("the version of kicad-cli cannot be read, so KiCad's configuration folder cannot be located")
             self.major = version[1]
