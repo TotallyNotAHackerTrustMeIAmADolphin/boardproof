@@ -159,7 +159,7 @@ def _shown(drawing: _Drawing) -> str:
         return box is None or not (box[0] - 0.05 <= p[0] <= box[2] + 0.05 and box[1] - 0.05 <= p[1] <= box[3] + 0.05)
 
     found = "none"
-    for _layer, _text_, p in (t for t in drawing.texts if t[0] == "silk"):
+    for p in (place for layer, _mark, place in drawing.texts if layer == "silk"):
         if outside(p):
             return "shown"
         found = "hidden"
