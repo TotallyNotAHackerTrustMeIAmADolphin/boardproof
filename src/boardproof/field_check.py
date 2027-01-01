@@ -268,7 +268,7 @@ def parts_of_project(sch_path: str, root_sch: str | None = None) -> tuple[list[t
             for node in write_layer.load(sch_path).find_children("symbol"):
                 if node.find_children("lib_id"):
                     rows.append((sheet_editing._ref(node), sheet_editing._uuid(node), _props(node)))
-            return rows, f"only this sheet was read: {exc}"
+            return rows, f"only this sheet was read: {sheet_authoring.why_of(exc)}"
         for _rel, placed in _walk(project.tree):
             for sym in placed:
                 if sym.node.find_children("lib_id"):
