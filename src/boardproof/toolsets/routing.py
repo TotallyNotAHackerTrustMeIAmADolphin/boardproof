@@ -322,6 +322,7 @@ as advisory noise, not acted on.
 from __future__ import annotations
 
 import copy
+import functools
 import glob
 import hashlib
 import os
@@ -343,7 +344,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import programs, board_frame, board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, decoupling_copper, copper_width_compare, dangling_copper as _dangling_copper, drc_limits, guided_route as _guided_route, jog_straightening as _jog_straightening, kept_nets, kicad_cli, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, placement_anchor, placement_quality, raw_geometry, report_nets, route_selection, rule_files, spec_check, track_edit as _track_edit, track_lock, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
+from boardproof import programs, board_frame, board_routing_view, board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, decoupling_copper, copper_width_compare, dangling_copper as _dangling_copper, drc_limits, guided_route as _guided_route, jog_straightening as _jog_straightening, kept_nets, kicad_cli, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, pin_tracks, placement_anchor, placement_quality, raw_geometry, report_nets, route_selection, rule_files, spec_check, track_edit as _track_edit, track_lock, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
 from boardproof.routers import kicad_routing_tools as krt_backend
 from boardproof.toolsets import verification
 
@@ -1851,8 +1852,23 @@ def _route_score(summary: dict) -> tuple[int, int, int]:
             summary.get("violation_count", 0))
 
 
+_PIN_TRACKS_RULE = (
+    "A spec is a track from pad to pad, {from: \"U4.12\", to: \"R5.1\"}, or one straight segment {start, end}. "
+    "from and to are each a pad name (reference.number), a point [x, y] or a place on a track {net: \"GND\", near: [x, y]}: "
+    "the nearest point of a straight track of that net on the layer, as the board was before the call, within 0.5 mm; "
+    "none, two places equally near or an arc there refuse; via (optional) lists waypoints, each a point "
+    "or a step from the point before ({dx: 1.2}), no copper via is placed. Each leg bends once at 45 degrees, the straight "
+    "part first, except a leg into a named pad that does not start at one, which takes the diagonal first; bend (straight_first, diagonal_first, direct) sets all legs. "
+    "For these specs net is the net of the pads and track ends, width_mm is the net class width and layer is F.Cu where both pads are on "
+    "it, else the one layer they share; pin_tracks names what was taken. Pads of different nets, a pad name that is not "
+    "one pad and anything else not proven refuse the whole call. duplicates_partly_skipped names such a spec of which "
+    "only some segments were new. A segment spec takes width_mm 0.25, layer F.Cu and no "
+    "net when they are left out. "
+)
+
+
 _TRACE_FRAME_RULE = (
-    "Coordinates (start, end) are BOARD-LOCAL millimetres, the frame of the placement tools: "
+    "Coordinates (start, end, from, to, via) are BOARD-LOCAL millimetres, the frame of the placement tools: "
     "local (0,0) is the top-left corner of the bounding box of the top-level Edge.Cuts gr_* "
     "items (Edge.Cuts items inside footprints are not counted), so the file gets page = local "
     "+ origin_mm, rounded to 1 nm; the aux axis origin and the grid origin play no part. "
@@ -2946,8 +2962,9 @@ def _invalid_traces(reason: str, **extra: Any) -> dict:
     return {"status": "error", "ok": False, "code": "invalid_spec", "reason": f"{reason}; nothing was written", "added": 0, **extra}
 
 
-def _trace_specs_problem(specs: Any, path: Path, board: Any) -> str | None:
-    """Why the whole ``add_traces`` call is refused before the first track, or None (issue 638)."""
+def _trace_specs_problem(specs: Any, path: Path, board: Any, drawn: list[tuple[int, dict]] | None = None) -> str | None:
+    """Why the whole ``add_traces`` call is refused before the first track, or None (issue 638). Without ``drawn`` the specs
+    of one segment are checked; ``drawn``: (spec index, segment) of the pad-to-pad specs, each checked as such a spec."""
     from boardproof import pour_step
 
     try:
@@ -2970,7 +2987,12 @@ def _trace_specs_problem(specs: Any, path: Path, board: Any) -> str | None:
             found.append(f" has no length: start and end are both {list(ends[0])}")
         return found
 
-    return spec_check.problems(specs, _TRACE_SHAPE, "specs", empty=True, extra=on_this_board)
+    if drawn is None:
+        if not isinstance(specs, (list, tuple)) or not any(map(pin_tracks.is_pin_spec, specs)):
+            return spec_check.problems(specs, _TRACE_SHAPE, "specs", empty=True, extra=on_this_board)
+        drawn = [(i, v) for i, v in enumerate(specs) if not pin_tracks.is_pin_spec(v)]
+    found = [p for i, v in drawn if (p := spec_check.problem(v, _TRACE_SHAPE, f"specs[{i}]", on_this_board)) is not None]
+    return "; ".join(list(dict.fromkeys(found))[:10]) or None
 
 
 def _trace_report(board: Any, before: set[int], specs: list[dict], skipped: list[int]) -> dict:
@@ -2980,7 +3002,7 @@ def _trace_report(board: Any, before: set[int], specs: list[dict], skipped: list
     table = raw_geometry.net_table(board._sexp)
     defaults = {}
     for key, value in _TRACE_DEFAULTS.items():
-        if at := [i for i, spec in enumerate(specs) if key not in spec]:
+        if at := [i for i, spec in enumerate(specs) if key not in spec and not pin_tracks.is_pin_spec(spec)]:
             defaults[key] = {"value": value, "count": len(at), "specs": at[:20], "truncated": len(at) > 20}
     return {
         "tracks": [{"width_mm": w, "layer": layer, "count": n} for (w, layer), n in sorted(groups.items())],
@@ -2990,17 +3012,79 @@ def _trace_report(board: Any, before: set[int], specs: list[dict], skipped: list
     }
 
 
+@functools.cache
+def _own_picture_dir() -> str:
+    """One folder of this process in the temporary folder, readable by this user only (``mkdtemp``)."""
+    return tempfile.mkdtemp(prefix="boardproof-pictures-")
+
+
+def _picture_dir(output_dir: str | None) -> str:
+    return output_dir or _own_picture_dir()
+
+
+def _picture_call(pcb_path: str, nodes: list, output_dir: str | None) -> dict:
+    """The ``render_board_routing`` call that draws the area of the new tracks, its arguments filled in."""
+    return {"tool": "render_board_routing", "toolset": "diagnostics",
+            "arguments": {"pcb_path": pcb_path, "output_dir": _picture_dir(output_dir),
+                          "regions": [board_routing_view.changed_area(nodes)], "plan": True}}
+
+
+def _unlocked(locked: bool, skipped: list[int], report: dict) -> dict:
+    """The fields that say that ``locked=true`` left copper as it was: specs that are on the board, wholly or in part."""
+    specs = [*skipped, *report.get("duplicates_partly_skipped", [])]
+    if not (locked and specs):
+        return {}
+    return {"status": decoupling_copper.INCOMPLETE,
+            "reason": f"copper of {len(specs)} spec(s) is already on the board, was not written and so is not locked: "
+                      "lock it with lock_copper"}
+
+
+def _planned_answer(path: Path, root: Any, nodes: list, origin: Any, output_dir: str | None, report: dict, copper: dict,
+                    frame: dict, detail: bool) -> dict:
+    """``add_traces(dry_run=True)``: what the write would measure, and a picture with the tracks drawn in."""
+    status = decoupling_copper.INCOMPLETE if copper and decoupling_copper.damaged(copper) else "complete"
+    answer = {"status": status, "dry_run": True, "added": 0, "would_add": len(nodes), "errors": [], **report, **copper, **frame}
+    if not nodes:
+        return answer
+    try:
+        answer["picture"] = board_routing_view.planned_picture(path, root, nodes, origin, _picture_dir(output_dir), detail)
+        problem = "items of the board could not be read and are missing in it" if answer["picture"]["not_read"] else None
+    except Exception as exc:  # noqa: BLE001 - no picture is never a complete look
+        problem = f"it could not be drawn: {type(exc).__name__}: {exc}"
+    if problem:
+        answer |= {"status": decoupling_copper.INCOMPLETE, "picture_problem": problem}
+    return answer
+
+
 def build(mcp: MCPServer) -> list[str]:
     """Register the routing toolset. See toolsets/registry.py for the contract."""
 
     def add_traces(pcb_path: str, specs: list[dict], check_copper: bool = True, detail: bool = False,
-                   locked: bool = False) -> dict:
+                   locked: bool = False, dry_run: bool = False, output_dir: str | None = None) -> dict:
         """Add multiple traces to a PCB in one call -- batch tool, never
         loop this one segment at a time.
 
-        Each spec: {"start": [x_mm, y_mm], "end": [x_mm, y_mm],
-        "width_mm": 0.4, "layer": "B.Cu", "net": "GND"}. start and end are required.
-        Defaults: width_mm 0.25, layer "F.Cu", net none; the net class width is not read, so
+        A spec is a track from pad to pad, {"from": "U4.12", "to": "R5.1"}, or one straight segment,
+        {"start": [x_mm, y_mm], "end": [x_mm, y_mm], "width_mm": 0.4, "layer": "B.Cu", "net": "GND"}.
+
+        from and to (both required) are each a pad name (reference.number), a point [x, y] or a place
+        on a track, {"net": "GND", "near": [x, y]}: the nearest point of a straight track of that net on
+        the layer, as the board was before the call, within 0.5 mm (refused: none, two places equally
+        near, an arc there). via
+        (optional) lists waypoints between them, each a point or a step from the point before, {"dx": 1.2}
+        or {"dx": 1, "dy": -1}; no copper via is placed. Each leg bends once at 45 degrees: the straight
+        part comes first, except on a leg into a named pad that does not start at one, where the diagonal
+        comes first; bend
+        ("straight_first", "diagonal_first" or "direct", any angle) sets all legs. The track starts and
+        ends at the pad's (at) point. net is the net of the pads and track ends (a net given must be that one), width_mm the
+        track width of the net's class, layer "F.Cu" where both pads are on it, else the one layer they
+        share; pin_tracks names what was taken and the points written. Refused: a pad name that names no
+        pad or several, pads of different nets or on no net, a pad without proven copper at its point on
+        the layer, a net class width that cannot be read. Which layer and way is free is not searched:
+        read copper_hits.
+
+        start and end are required in a segment spec.
+        Defaults there: width_mm 0.25, layer "F.Cu", net none; the net class width is not read, so
         give width_mm, layer and net. Coordinates are
         board-local mm (same frame as footprint positions this project's
         other tools already use, e.g. pcb_validate_proposed_placements).
@@ -3009,10 +3093,16 @@ def build(mcp: MCPServer) -> list[str]:
         wrong type such as "0.4" for a number, a layer that is no copper layer of the board, a net
         the board does not have, a track without length. With more than 10 bad specs the first 10
         are named and the rest counted.
-        The answer lists tracks (count per width_mm and layer), defaults_used (which default was
+        The answer lists tracks (count per width_mm and layer), duplicates_partly_skipped (pad-to-pad
+        specs of which some segments were already on the board and only the others written), defaults_used (which default was
         taken, by how many specs and which), without_net (tracks written without a net) and
-        duplicates_skipped (specs that are already on the board, not written again); look names the
-        tool that draws the tracks.
+        duplicates_skipped (specs that are already on the board, not written again); picture_call is
+        the render_board_routing call (toolset diagnostics) that draws the area of the new tracks with
+        1 mm round it, its arguments filled in.
+
+        dry_run=true writes nothing: the same answer with would_add, the copper_hits of the planned
+        tracks and picture (a PNG in output_dir, else in the temporary folder) of their area with the
+        tracks outlined, pad names and the board-local grid. The KiCad net check of a write does not run.
 
         locked=true writes the new tracks locked (the routers never move a locked track; lock_copper
         changes it later). A spec skipped as a duplicate is not locked: the result is then incomplete.
@@ -3052,13 +3142,31 @@ def build(mcp: MCPServer) -> list[str]:
             return _invalid_traces(f"check_copper must be true or false, got {check_copper!r}")
         if not isinstance(locked, bool):
             return _invalid_traces(f"locked must be true or false, got {locked!r}")
+        if not isinstance(dry_run, bool):
+            return _invalid_traces(f"dry_run must be true or false, got {dry_run!r}")
+        if output_dir is not None and not (isinstance(output_dir, str) and output_dir):
+            return _invalid_traces(f"output_dir must be a non-empty text, got {output_dir!r}")
+        segments, pin_rows, faults = list(enumerate(specs)), [], []
+        if any(map(pin_tracks.is_pin_spec, specs)):
+            try:
+                origin = placement._outline_frame(board._sexp)[0]["origin_mm"]  # the one board.add_trace applies
+                segments, pin_rows, faults = pin_tracks.expand(specs, path, board._sexp, tuple(origin))
+            except Exception as exc:  # noqa: BLE001 - what cannot be read is refused
+                return _invalid_traces(f"the pads of the board cannot be read: {exc}")
+        if faults:
+            more = f"; and {len(faults) - 10} more" if len(faults) > 10 else ""
+            return _invalid_traces("; ".join(faults[:10]) + more)
+        of_pins = [(i, segment) for i, segment in segments if pin_tracks.is_pin_spec(specs[i])]
+        if of_pins and (reason := _trace_specs_problem(specs, path, board, of_pins)) is not None:
+            return _invalid_traces(reason)
         unchanged = copy.copy(board._sexp)  # the board before the new tracks: they are appended, the rest is shared
         unchanged.children = list(board._sexp.children)
         added = 0
-        skipped: list[int] = []
+        written_specs: set[int] = set()
+        there: list[int] = []  # a spec index per segment that is already on the board
         errors: list[dict] = []
         before = {id(c) for c in board._sexp.children}
-        for i, spec in enumerate(specs):
+        for i, spec in segments:
             try:
                 drawn = board.add_trace(
                     tuple(spec["start"]),
@@ -3071,15 +3179,30 @@ def build(mcp: MCPServer) -> list[str]:
                 errors.append({"index": i, "spec": spec, "error": str(exc)})
                 continue
             added += bool(drawn)
-            if not drawn:  # kicad_tools skips an exact duplicate of copper already on the board
-                skipped.append(i)
+            if drawn:
+                written_specs.add(i)
+            else:  # kicad_tools skips an exact duplicate of copper already on the board
+                there.append(i)
         if errors:
             return _invalid_traces("; ".join(f"specs[{e['index']}]: {e['error']}" for e in errors[:10]), errors=errors)
 
+        skipped = [i for i in dict.fromkeys(there) if i not in written_specs]
         report = _trace_report(board, before, specs, skipped)
+        if partly := [i for i in dict.fromkeys(there) if i in written_specs]:
+            report["duplicates_partly_skipped"] = partly
+        if pin_rows:
+            report["pin_tracks"] = pin_rows
         copper: dict = {}
         if added:
             _round_new_copper_to_nm(board, before)
+        new = [c for c in board._sexp.children if id(c) not in before and not c.is_atom and c.name == "segment"]
+        if dry_run:
+            if added:
+                copper = decoupling_copper.of_change(path, unchanged, board._sexp, set(), check=check_copper, detail=detail)
+            origin = tuple(placement._outline_frame(board._sexp)[0]["origin_mm"])
+            answer = _planned_answer(path, board._sexp, new, origin, output_dir, report, copper, frame, detail)
+            return {**answer, **_unlocked(locked, skipped, answer)}
+        if added:
             if locked:
                 for node in track_lock.items(board._sexp):
                     if id(node) not in before:
@@ -3108,16 +3231,15 @@ def build(mcp: MCPServer) -> list[str]:
                        and c.name == "segment" and (u := c.find("uuid")) is not None and u.values}
             check = net_propagation.check_written(path, written)
             if not check["ok"]:
-                return _incomplete(check["reason"], added=added, errors=errors,
-                                   net_differences=check["net_differences"], **report, **copper, **frame, look=_track_edit.LOOK_NOTE)
+                reason = "; ".join(filter(None, (check["reason"], _unlocked(locked, skipped, report).get("reason"))))
+                return _incomplete(reason, added=added, errors=errors,
+                                   net_differences=check["net_differences"], **report, **copper, **frame, look=_track_edit.LOOK_NOTE,
+                                   picture_call=_picture_call(pcb_path, new, output_dir))
 
         status = decoupling_copper.INCOMPLETE if copper and decoupling_copper.damaged(copper) else "complete"
-        if locked and skipped:
-            status = decoupling_copper.INCOMPLETE
-            report["reason"] = (f"{len(skipped)} spec(s) are already on the board and were not written, so not locked: "
-                                "lock them with lock_copper")
-        return {"status": status, "added": added, "errors": errors, **report, **copper, **frame,
-                **({"look": _track_edit.LOOK_NOTE} if added else {})}
+        answer = {"status": status, "added": added, "errors": errors, **report, **copper, **frame,
+                  **({"look": _track_edit.LOOK_NOTE, "picture_call": _picture_call(pcb_path, new, output_dir)} if added else {})}
+        return {**answer, **_unlocked(locked, skipped, answer)}
 
     def lock_copper(pcb_path: str, locked: bool = True, nets: list[str] | None = None,
                     uuids: list[str] | None = None, areas: list[dict] | None = None, detail: bool = False) -> dict:
@@ -3777,8 +3899,13 @@ def build(mcp: MCPServer) -> list[str]:
         add_traces,
         description=(
             "Add multiple traces to a PCB in one batch call -- never loop this one segment at a time. "
+            + _PIN_TRACKS_RULE +
             "The new tracks are measured against other nets' copper: copper_hits (per new track, one record per pair of items: short, clearance_fault or not_judged), copper_counts, zone_refill, "
             "copper_check and copper_summary; status is incomplete when they name something or the copper was not fully checked. "
+            "dry_run=true writes nothing and looks first: the same answer with would_add, and picture (a PNG in output_dir, else in the "
+            "temporary folder) of the area with the planned tracks outlined, pad names and the board-local grid; the KiCad net check of a "
+            "write does not run then. After a write, picture_call is the render_board_routing call (load_toolset diagnostics) that draws "
+            "the area of the new tracks with 1 mm round it, its arguments filled in. "
             "Not checked: board edge clearance, keepouts, hole-to-hole, net ties, copper graphics, connectivity of the board. "
             "check_copper=false skips this measurement (status incomplete: nothing was checked). At most 50 rows are listed; detail=true lists every one. "
             "Only a verify_board PASS may be reported as routed or done. "

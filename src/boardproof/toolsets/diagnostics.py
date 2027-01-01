@@ -316,19 +316,20 @@ def build(mcp: MCPServer) -> list[str]:
     def render_board_routing(
         pcb_path: str, output_dir: str, regions: list[list[float]] | None = None, layers: list[str] | None = None,
         one_picture_per_layer: bool = False, net_names: bool = True, dpi: int | Literal["auto"] | None = None, detail: bool = False,
-        tile_mm: float | list[float] | None = None, tile_overlap_mm: float | None = None,
+        tile_mm: float | list[float] | None = None, tile_overlap_mm: float | None = None, plan: bool = False,
     ) -> dict:
         """Look at the tracks while routing by hand: the board without its pours as PNGs, half transparent tracks, a dot at each track end, net names.
 
         regions: a list of [x1, y1, x2, y2] in the board's own millimetres, each touching the board; none: the whole board.
         layers: copper layer names; none: all. one_picture_per_layer: a PNG per layer instead of all in one. dpi: 50-2400 or "auto". detail: the lists in full.
         tile_mm: a number or [width, height]: draw the whole board in tiles; tile_overlap_mm: at least this much overlap.
+        plan: pad names, a board-local millimetre grid and the open connections, to plan tracks on.
 
         NOT a correctness check -- see pcb_run_drc and verify_board for that.
         """
         from boardproof import board_routing_view
 
-        return board_routing_view.render_board_routing(pcb_path, output_dir, regions, layers, one_picture_per_layer, net_names, dpi, detail, tile_mm, tile_overlap_mm)
+        return board_routing_view.render_board_routing(pcb_path, output_dir, regions, layers, one_picture_per_layer, net_names, dpi, detail, tile_mm, tile_overlap_mm, plan)
 
     mcp.add_tool(
         render_board_routing,
@@ -350,6 +351,13 @@ def build(mcp: MCPServer) -> list[str]:
             "tile_overlap_mm (default 2), at dpi \"auto\" unless given. They cover covers_mm: board_box_mm (outline, tracks, vias and pads that could be read) and 1 mm round it. "
             "tiles gives count, rows, columns and tile_mm; images has one short entry per picture (all its fields with detail=true) with its tile (r1c1 is the top left) and region_mm: open every one. A tile "
             "that could not be drawn or written is in tiles.not_drawn and the result is incomplete. More than 200 pictures are refused. "
+            "plan=true draws a picture to plan add_traces on, at dpi \"auto\" unless given: a label like \"U4.12 NET\" on each "
+            "pad (pads_without_label names those with no room, or whose net did not fit: take a smaller region), grid lines "
+            "on whole millimetres with their values at the top and left edge in the BOARD-LOCAL frame that add_traces takes "
+            "(regions stay in file coordinates: add plan.origin_mm to a board-local point; region_local_mm gives each picture "
+            "back in board-local ones), and a thin green line per open connection as one kicad-cli DRC with refilled zones on "
+            "a scratch copy reports it, between the places KiCad gives for the two items, which for a long track or a zone "
+            "need not be the nearest points. If the open connections cannot all be told, the result is incomplete. "
             "Not drawn but counted: zones, and graphics and texts on copper. Not shown: backdrills. An item that cannot be read "
             "is listed in not_read, and the result is then incomplete, with the pictures; pads_drawn_as_box have a form that is only "
             "known by its box; a ring KiCad may leave off (remove_unused_layers) is only outlined; names_without_room lists the "

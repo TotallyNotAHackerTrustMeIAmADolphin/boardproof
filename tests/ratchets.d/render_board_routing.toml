@@ -1,6 +1,9 @@
 [read_only_tool_writes.render_board_routing]
-reason = "Issue 635: draws the pictures in memory with Pillow and writes the PNGs into the caller's output directory; no KiCad file is written."
+reason = "Issue 635: draws the pictures in memory with Pillow and writes the PNGs into the caller's output directory; no KiCad file is written. Issue 925: plan=true runs one DRC on the gate's scratch copy of the project."
 reaches = [
     "board_routing_view.py | _picture | save",
     "board_routing_view.py | render_board_routing | write_bytes",
+    "reduced_tables.py | _copy_settings | shutil.copytree",
+    "reduced_tables.py | prepare | write_bytes",
+    "verify_board.py | _copy_project | shutil.copytree",
 ]
