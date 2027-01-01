@@ -86,6 +86,6 @@ One stage, one goal (one bundle, net, cell or kind of defect), one commit. Never
 
 ## The mistakes that cost most
 
-Patching router leftovers piece by piece instead of re-laying a section; treating parts as fixed; taking DRC, a PASS or finder lists as a measure of looks; a board copied without its project file; reporting done without an image and the owner's view; guessing thermal spokes from geometry (`pcb_run_drc` reports them as `starved_thermal`).
+Patching router leftovers piece by piece instead of re-laying a section; treating parts as fixed (`kicad-pcb`, item 3); taking DRC, a PASS or finder lists as a measure of looks; a board copied without its project file; reporting done without an image and the owner's view; guessing thermal spokes from geometry (`pcb_run_drc` reports them as `starved_thermal`).
 
 Related: `kicad-pcb` (placement, routing, the checkpoint), `kicad-verification` (what each check proves), `kicad-manufacture` (fab limits).

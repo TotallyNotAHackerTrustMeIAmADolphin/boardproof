@@ -34,6 +34,20 @@ def test_the_hand_work_loop_names_the_placement_step_and_its_tool_in_order() -> 
     for word in ("when it is locked", "connector or hole", "decoupling capacitor", "repeated block", "the user or a decision", "name it"):
         assert word in stays
 
+    assert "needs no question" in loop
+    assert "(sense and Kelvin lines first, converter loops," in main
+
+
+def test_the_placing_goal_holds_the_preferences_and_the_wiki_points_to_it() -> None:
+    goal = _text("kicad-pcb/placement.md")
+    goal = goal[goal.index("**The goal, before any tool.**") : goal.index("Part of the `kicad-pcb` skill")]
+    for words in ("identical cells in a row or grid", "in one orientation", "blocks on shared edges",
+                  "decoupling capacitor at its pin beats the grid", "power path is a straight line", "pins face their partner"):
+        assert words in goal
+    wiki = (SKILLS.parents[1] / "docs" / "wiki" / "placement.md").read_text(encoding="utf-8")
+    assert "kicad-pcb/placement.md" in wiki and "kicad-pcb/SKILL.md), item 3" in wiki
+    assert "without asking" not in wiki and "identical cells" not in wiki
+
 
 def test_the_finishing_skill_points_to_the_one_rule() -> None:
     for name in ("kicad-route-finishing/SKILL.md", "kicad-route-finishing/stage-loop.md"):
