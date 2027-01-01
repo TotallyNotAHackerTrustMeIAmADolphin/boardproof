@@ -14,7 +14,8 @@ It calls the existing checks and has no second version of any of them:
   gate run, and the edge row of ``compare_to_profile`` (is the board's own rule as strict as the fab's figure).
 * ``order_files``: ``export_manufacturing_package`` into ``output_dir``.
 
-* ``part_review``: ``part_review.review`` (a value that stands out, parts marked not to be placed; issue 912).
+* ``part_review``: ``part_review.review`` (a value that stands out, parts marked not to be placed,
+  parts without a 3D model; issues 912, 934).
 
 New here are ``revision_marking`` (the title block revision against the silkscreen and the file names) and
 ``order_files_match`` (the fresh order files against existing ones).
