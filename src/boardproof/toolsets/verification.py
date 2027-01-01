@@ -1079,11 +1079,17 @@ def build(mcp: MCPServer) -> list[str]:
         leaves off itself. A report or project file that cannot be read makes status incomplete, with
         `incomplete_reasons`. `excluded_count` counts the findings the user excluded, listed and marked excluded.
 
+        readability: a warning beside the ERC result, never part of it, on whether a person can read this sheet and those below
+        it: verdict (findings, no_findings, incomplete), counts per finding and the worst places, from check_schematic_readability
+        (schematic toolset). Findings there stand whatever ERC counts.
+
         kicad-cli runs on the project's own file, so it can write <name>.kicad_prl (KiCad's local view settings) beside it.
         """
         path = Path(sch_path)
         if not path.is_file():
             return _incomplete(f"file not found: {sch_path}")
+        from boardproof import schematic_readability
+
         try:
             from kicad_tools.erc.report import parse_json_report
 
@@ -1104,6 +1110,7 @@ def build(mcp: MCPServer) -> list[str]:
         out["sheet_check"] = check
         out["groups"] = grouping.pop("groups")
         out["grouping"] = grouping
+        out["readability"] = schematic_readability.readability_note(path)
         return list_answer.answer("sch_run_erc", out, project=path.resolve().parent, detail=detail is True)
 
     def pcb_check_collisions(

@@ -86,6 +86,7 @@ The server (`server.py`) starts with a small set of tools and keeps the rest in 
   - `propose_library_model_paths` / `confirm_library_model_paths` (set, correct or remove the 3D model path of a library footprint; `check_project` names the paths that do not resolve, `library_model_paths`; issue 719);
   - `propose_library_removal` / `confirm_library_removal` (symbols, footprints and their 3D models that no file of the project names, taken out of a project library; issue 696).
 - `schematic`: symbols, wiring, labels, footprint assignment and connectivity, including:
+  - `check_schematic_readability` (read-only: can a person follow the drawing; errors, a label-only warning, `incomplete` for what it cannot judge, and `compared` for the whole of what it checked; issue 923),
   - `check_schematic_style` (read-only: the house-style findings of every sheet of a project, with what could not be measured; issue 505),
   - `propose_move_region` / `confirm_move_region` (a block of a sheet moved as one unit, with its wires, labels and texts, the contacts and the netlist compared before and after; `sheet_block_move.py`, issue 509),
   - `move_sheet_symbols` (moves and resizes sheet symbols with their pins and texts, netlist compared before and after; issue 524),
@@ -135,7 +136,7 @@ The server (`server.py`) starts with a small set of tools and keeps the rest in 
 
 **Measurement code:** the rung runner (`rung_runner.py`, `rung_backends.py`, `autonomy_run.py`) and the frozen plan it follows (`autonomy_protocol.json`, protocol 8: the "PASS (necked)" policy of protocol 6, build ticket 109, rung 1's own USB-C asset, publish-prep ticket 02a, and the placement of its decoupling capacitor, build ticket 114). `evals/` holds the rung inputs and records. Run data: the runs root defaults to the git-ignored `runs/` folder at the repository root (a different root is unofficial); `evals/ladder_results.json` is the committed, sanitised history of protocols 2 to 6, read by `rung_result` before the live `index.jsonl`.
 
-**Schematic readability checker:** `schematic_readability.py` is a read-only module, not an MCP tool; run it as `python -P -m boardproof.schematic_readability <root.kicad_sch | directory>`.
+**Schematic readability checker:** `schematic_readability.py` is read-only; the MCP tool `check_schematic_readability` (`schematic` toolset) and the command line `python -P -m boardproof.schematic_readability <root.kicad_sch | directory>` share it.
 
 **Not built:** a general zone tool (rest of P3-07; outlines, new zones (`propose_add_or_merge_zones`), merges and via grids (`propose_via_grid`) have their tools, a change of a zone's settings or its removal has none), a general track removal tool (rest of P3-12; segments in a window, duplicate tracks, dangling copper and named vias have their own tools) and the general drift guard (build ticket 40; the confirms built on `checkpoint.py` already refuse a changed project).
 
