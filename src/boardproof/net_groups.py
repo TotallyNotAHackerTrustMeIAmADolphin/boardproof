@@ -43,7 +43,7 @@ _MAX_COPY_BYTES = 512 * 1024 * 1024
 _GRAPHICS = frozenset({"gr_line", "gr_rect", "gr_circle", "gr_arc", "gr_poly", "gr_curve"})
 _NO_COPPER = frozenset({"uuid", "tstamp", "net", "net_name", "pinfunction", "pintype", "locked"})
 _KNOWN = {
-    "track": frozenset({"start", "end", "mid", "width", "layer", "net", "uuid", "tstamp", "locked"}),
+    "track": frozenset({"start", "end", "mid", "width", "layer", "layers", "solder_mask_margin", "net", "uuid", "tstamp", "locked"}),
     "via": frozenset({"at", "size", "drill", "layers", "net", "uuid", "tstamp", "locked", "free", "remove_unused_layers", "keep_end_layers",
                       "zone_layer_connections", "tenting", "covering", "plugging", "filling", "capping", "teardrops"}),
     "pad": frozenset({"at", "size", "drill", "layers", "net", "uuid", "tstamp", "locked", "pinfunction", "pintype", "roundrect_rratio", "chamfer_ratio", "chamfer",
@@ -397,13 +397,12 @@ def _track(node: Any, own: Collection[str], layers: list[str]) -> _Node | None:
     from shapely.geometry import LineString, Point
 
     if node.name in _GRAPHICS:
-        layer = node.find_child("layer")
-        on = str(layer.values[0]) if layer is not None and layer.values else ""
+        # every layer it names: a graphic with a mask opening writes (layers ...)
+        on = next((str(v) for tag in ("layer", "layers") for n in _named(node, tag) for v in n.values if str(v) in layers), "")
         return _node(node, own, "graphic", "") if on in layers else None  # its shape is not read
     kind = "track" if node.name == "segment" else node.name
     if kind != "via":
-        named = node.find_child("layer")
-        layer = str(named.values[0]) if named is not None and named.values else ""
+        layer = raw_geometry.track_layer(node) or ""
         item = _node(node, own, kind, f"{kind} {raw_geometry.direct_uuid(node) or '(no uuid)'} on {layer or 'an unread layer'}")
         if not _proven(node, "track") or layer not in layers:
             return item

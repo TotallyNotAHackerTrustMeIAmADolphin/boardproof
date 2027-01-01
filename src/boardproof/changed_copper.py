@@ -248,8 +248,7 @@ def _read_items(root: Any, notes: list[str]) -> tuple[dict[str, _Item], dict[str
             item.shapes = [(layer, Point(at), size / 2) for layer in on]
             item.holes.append((on, Point(at), _num(node, "drill") / 2))
         else:
-            layer_node = node.find("layer")
-            layer = str(layer_node.values[0]) if layer_node is not None and layer_node.values else ""
+            layer = raw_geometry.track_layer(node) or ""
             pts = [_xy(node, "start"), _xy(node, "end")]
             item.at = pts[0]
             if node.name == "arc":

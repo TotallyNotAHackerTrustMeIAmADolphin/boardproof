@@ -17,6 +17,7 @@ from boardproof.server import build_server
 from tests import _kicad_faults as faults
 from tests._fixture_copy import copy_fixture
 from tests.test_import_conflicting_copper import _node
+from tests.test_import_footprint_swap import _set_footprint
 from tests.test_import_net_rename import _relabel_first
 from tests.test_schematic_import import NAME, RUNG1, _edit_sch, _first_revision, _kicad_cli_available
 
@@ -372,3 +373,79 @@ def test_every_sheet_of_the_tree_is_bound_to_the_token(tmp_path: Path, monkeypat
     assert proposal["status"] == "proposed", proposal
     sheets = {p.resolve() for p in (tmp_path / "multi").rglob("*.kicad_sch")}
     assert len(sheets) > 1 and sheets <= {Path(p).resolve() for p in bound}
+
+
+# --- review round 2: a track or arc with a solder mask opening, through propose and confirm -------
+
+
+@pytest.mark.parametrize("kind", ["segment", "arc"])
+def test_a_masked_track_holds_its_pad_and_the_rest_is_imported(rev: Path, tmp_path: Path, kind: str) -> None:
+    _item_on(rev, kind, "aaaaaaaa-0928-4000-8000-000000000012", ("F.Cu", "F.Mask"))
+    if kind == "arc":  # the gate's joined-copper reader takes an arc end only at a track end, so one starts at each
+        root = write_layer.load(rev)
+        x, y = _centre(rev, "R1", "2")
+        for uid, start, end in (("14", (x, y), (x, y - 1.0)), ("15", (x, y + 2.0), (x, y + 3.0))):
+            root.children.append(_node("segment", _node("start", *start), _node("end", *end), _node("width", 0.2),
+                                       _node("layer", write_layer.string("F.Cu")), _node("net", _net(root, "GND")),
+                                       _node("uuid", write_layer.string(f"aaaaaaaa-0928-4000-8000-0000000000{uid}"))))
+        write_layer.save(root, rev)
+    _, result = _run(rev, tmp_path, {("R1", "2"): "/TEMP", ("R2", "2"): "/OTHER"})
+    nets = _nets(tmp_path, rev)
+    assert nets[("R1", "2")] == {"GND"} and nets[("R2", "2")] == {"/OTHER"}
+    (held,) = result["pads_held"]
+    assert ("aaaaaaaa-0928-4000-8000-000000000012", ["F.Cu", "F.Mask"], True) in [
+        (i["uuid"], i["layers"], i["touches"]) for i in held["items"]]
+
+
+@pytest.mark.parametrize("kind", ["segment", "arc"])
+def test_a_rename_takes_a_masked_track_with_it(rev: Path, tmp_path: Path, kind: str) -> None:
+    """The island check reads the track: /LED_A joins /LED_CTL, which the board has."""
+    root = write_layer.load(rev)
+    x, y = _centre(rev, "D2", "2")
+    ends = [_node("start", x, y)] + ([_node("mid", x + 0.4, y + 1.0)] if kind == "arc" else []) + [_node("end", x, y + 2.0)]
+    root.children.append(_node(kind, *ends, _node("width", 0.2),
+                               _node("layers", write_layer.string("F.Cu"), write_layer.string("F.Mask")),
+                               _node("net", _net(root, "/LED_A")),
+                               _node("uuid", write_layer.string("aaaaaaaa-0928-4000-8000-000000000013"))))
+    write_layer.save(root, rev)
+    proposal, _ = _run(rev, tmp_path, {("D2", "2"): "/LED_CTL", ("R3", "2"): "/LED_CTL"})
+    assert "renamed_copper_not_shown_linked" not in proposal
+    moved = si._copper_items(write_layer.load(tmp_path / "out2" / rev.name), {"/LED_CTL"})
+    assert [n.name for n, _ in moved] == [kind]
+
+
+@pytest.mark.parametrize("kind", ["segment", "arc"])
+def test_a_masked_track_at_a_swapped_pad_is_listed_for_removal(rev: Path, tmp_path: Path, kind: str) -> None:
+    """R1 becomes an 0805: the track of pad 2 touches it, and remove_conflicting_copper reads it."""
+    _item_on(rev, kind, "aaaaaaaa-0928-4000-8000-000000000012", ("F.Cu", "F.Mask"))
+    _edit_sch(rev.parent, _set_footprint("R1", "Resistor_SMD:R_0805_2012Metric"))
+    proposal = si.propose_schematic_import(rev, output_dir=tmp_path / "out2", replace_footprints=True,
+                                           remove_conflicting_copper=True)
+    assert proposal["status"] == "proposed", proposal
+    assert [c["layer"] for c in proposal["conflicting_copper"]] == ["F.Cu"]
+    result = si.confirm_schematic_import(rev, proposal["revision_token"])
+    assert result["status"] == "imported", result
+
+
+@pytest.mark.parametrize(("tag", "values", "layer"), [
+    ("layer", ("F.Cu",), "F.Cu"), ("layers", ("F.Cu", "F.Mask"), "F.Cu"), ("layers", ("F.Mask",), None),
+    ("layers", ("F.Cu", "B.Cu"), None), ("layers", ("*.Cu",), None), ("layers", ("F&B.Cu",), None), (None, (), None),
+])
+def test_the_track_layer_is_one_copper_layer_or_unknown(tag, values, layer) -> None:
+    token = [_node(tag, *[write_layer.string(v) for v in values])] if tag else []
+    assert raw_geometry.track_layer(_node("segment", *token)) == layer
+
+
+@pytest.mark.parametrize("layers", [("F.Cu", "F.Mask"), ("F.Mask",)], ids=["read", "unread"])
+def test_a_copper_drawing_at_a_masked_track_is_seen(rev: Path, layers: tuple) -> None:
+    from boardproof import copper_edge
+
+    root = write_layer.load(rev)
+    root.children.append(_node("gr_line", _node("start", 10.0, 10.0), _node("end", 12.0, 10.0),
+                               _node("stroke", _node("width", 0.2), _node("type", write_layer.symbol("solid"))),
+                               _node("layer", write_layer.string("F.Cu")),
+                               _node("uuid", write_layer.string("aaaaaaaa-0928-4000-8000-000000000016"))))
+    track = _node("segment", _node("start", 11.0, 10.0), _node("end", 11.0, 12.0), _node("width", 0.2),
+                  _node("layers", *[write_layer.string(v) for v in layers]))
+    why = copper_edge.DrawingContacts(root).node(track)
+    assert why and why.startswith("not decided: the copper layer") == (layers == ("F.Mask",)), why

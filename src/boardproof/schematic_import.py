@@ -1226,10 +1226,12 @@ def _unlinked(full: Any, items: list[tuple[Any, str]], pads: list[Any]) -> tuple
             polys.append(zone_shape(n, z))
             pts.append([])
             continue
-        layer = n.find("layer") if n.name != "via" else raw_geometry.child(n, "layers")
-        layers = tuple(str(v) for v in layer.values) if layer is not None else ()
         if n.name == "via":
-            layers = span(layers)
+            token = raw_geometry.child(n, "layers")
+            layers = span(tuple(str(v) for v in token.values) if token is not None else ())
+        else:
+            one = raw_geometry.track_layer(n)
+            layers = (one,) if one else ()
         keys = ("at",) if n.name == "via" else ("start", "end")
         got = []
         for k in keys:
@@ -1335,8 +1337,8 @@ def _copper_entry(zones: dict[int, Any], n: Any, old: str, new: str, why: str) -
         xs, ys = [p[0] for p in pts], [p[1] for p in pts]
         out["box"] = [round(v, 6) for v in (min(xs), min(ys), max(xs), max(ys))]
     else:
-        layers = raw_geometry.child(n, "layers" if n.name == "via" else "layer")
-        out["layers"] = [str(v) for v in layers.values]
+        out["layers"] = ([str(v) for v in raw_geometry.child(n, "layers").values] if n.name == "via"
+                         else [raw_geometry.track_layer(n)])
         for key in ("at",) if n.name == "via" else ("start", "mid", "end"):
             node = raw_geometry.child(n, key)
             if node is not None:
@@ -2254,13 +2256,12 @@ def _item_shape(node: Any, board_layers: list[str]) -> tuple[list[str], float, l
         # a blind or buried via counts on the layers it spans, from its first to its last named layer
         at = nums("at")
         return board_layers[min(ends): max(ends) + 1], nums("size")[0] / 2, [(at[0], at[1])]
-    # a track with a solder mask opening is written (layers "F.Cu" "F.Mask") instead of (layer "F.Cu")
-    named = [str(v) for tag in ("layer", "layers") if (token := raw_geometry.child(node, tag)) is not None for v in token.values]
+    layer = raw_geometry.track_layer(node)
     if node.name == "arc":
         points = _arc_points(nums("start"), nums("mid"), nums("end"))
     else:
         points = [tuple(nums("start")[:2]), tuple(nums("end")[:2])]
-    return [n for n in named if n in board_layers], nums("width")[0] / 2, points  # type: ignore[return-value]
+    return [layer] if layer in board_layers else [], nums("width")[0] / 2, points  # type: ignore[list-item,return-value]
 
 
 def _touches(node: Any, pad: Any, board_layers: list[str]) -> bool | None:
@@ -2956,6 +2957,23 @@ def _held_nodes(root: Any, plan: dict) -> list[Any]:
             and (key := (_reference_of(fp), str(pad.values[0]))) in held and net_name(pad) == held[key]]
 
 
+def _load_model(tmp_pcb: Path) -> Any:
+    """``kicad_tools``' model of the SCRATCH board. It reads the layer of an arc from ``(layer ...)`` only and refuses the whole
+    board over an arc with a solder mask opening (``(layers ...)``, issue 928), so such arcs are out of the file while it loads
+    and back in the tree, unchanged, before anything reads it."""
+    root = _parse(tmp_pcb)
+    masked = [n for n in root.children if not n.is_atom and n.name == "arc" and raw_geometry.child(n, "layer") is None]
+    if not masked:
+        return write_layer.load_pcb(tmp_pcb)
+    ids = {id(n) for n in masked}
+    root.children[:] = [c for c in root.children if id(c) not in ids]
+    write_layer.save(root, tmp_pcb)
+    board = write_layer.load_pcb(tmp_pcb)
+    for node in masked:
+        board._sexp.append(node)
+    return board
+
+
 def _build_inner(
     src: Path,
     sch: Path,
@@ -2996,7 +3014,7 @@ def _build_inner(
     for ref in set(swapped["kept"]) & set(plan["sheet_links"]):  # synced below: _sheets_problem checks these against the netlist
         for key in _SHEET_KEYS:
             swapped["kept"][ref]["raw"].pop(key)
-    board = write_layer.load_pcb(tmp_pcb)
+    board = _load_model(tmp_pcb)
     before = _tag_counts(board._sexp)
     before_facts = {**_footprint_facts(board._sexp), **swapped["facts"]}
     before_props = _property_snapshot(board._sexp)
