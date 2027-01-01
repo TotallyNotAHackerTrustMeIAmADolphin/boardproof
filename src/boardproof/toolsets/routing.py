@@ -344,7 +344,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import programs, board_frame, board_routing_view, board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, decoupling_copper, copper_width_compare, dangling_copper as _dangling_copper, drc_limits, guided_route as _guided_route, jog_straightening as _jog_straightening, kept_nets, kicad_cli, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, part_move as _part_move, pin_tracks, placement_anchor, placement_quality, raw_geometry, report_nets, route_selection, rule_files, spec_check, track_edit as _track_edit, track_lock, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
+from boardproof import programs, board_frame, board_routing_view, board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, decoupling_copper, copper_width_compare, dangling_copper as _dangling_copper, drc_limits, guided_route as _guided_route, jog_straightening as _jog_straightening, kept_nets, kicad_cli, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, part_move as _part_move, pin_tracks, placement_anchor, placement_quality, raw_geometry, report_nets, route_selection, rule_files, ses_copper, spec_check, track_edit as _track_edit, track_lock, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
 from boardproof.routers import kicad_routing_tools as krt_backend
 from boardproof.toolsets import verification
 
@@ -747,6 +747,35 @@ def _import_report_problems(report: dict) -> list[str]:
 BOARD_CHANGED_DURING_ROUTING = "board_changed_during_routing"
 
 
+class RoutedCopperDisagrees(KicadSpecctraError):
+    """An item of the routed copy's new copper that only one of the two readers has."""
+
+    def __init__(self, message: str, one_reader: list[dict], left_out: list[dict]) -> None:
+        super().__init__(message)
+        self.one_reader, self.left_out = one_reader, left_out
+
+
+def _import_failure_fields(exc: Exception) -> dict:
+    """What an answer adds for a refused import: the kept session file and the named items."""
+    fields: dict = {}
+    if path := getattr(exc, "session_file", None):
+        fields["session_file"] = path
+    if isinstance(exc, RoutedCopperDisagrees):
+        fields["copper_only_one_reader_has"] = exc.one_reader
+        fields["copper_left_out"] = ses_copper.left_out_report(exc.left_out)
+    return fields
+
+
+def _keep_session(ses: Path) -> str | None:
+    """A copy of the router's session file outside the run's scratch folder; None without one."""
+    if not ses.is_file():
+        return None
+    try:
+        return shutil.copy(ses, Path(tempfile.mkdtemp(prefix="boardproof-session-")) / ses.name).__str__()
+    except OSError:
+        return None
+
+
 class BoardChangedDuringRouting(KicadSpecctraError):
     """The board's files changed between the export snapshot and the import: the routed
     copper was made for a board that no longer exists. Refused by name; never re-based."""
@@ -1032,11 +1061,13 @@ def import_ses_with_kicad(snapshot: dict, ses_path: str | Path, work_dir: str | 
     snapshot (``snapshot_board`` or ``export_dsn_with_kicad``'s result) in ``work_dir`` and
     diff it against the snapshot: the router's new copper as specs (KRT's ``route_delta``,
     with via size and drill) plus ``expected_copper``, the same copper from the raw
-    S-expressions, which ``_apply_specs`` checks the written board against.
+    S-expressions, which ``_apply_specs`` checks the written board against. The two are
+    compared item by item (``ses_copper``): copper proven to change nothing is left out and
+    named in ``import.copper_left_out``.
     ``ImportSpecctraSES``' return value is recorded, never trusted: ``import`` holds what
     the session asked for, what KiCad added, what it skipped (``skipped_items``) and new
-    copper on no net. Raises ``KicadSpecctraError`` when KiCad could not import or save, or
-    when the two diffs disagree, and ``BoardChangedDuringRouting`` when the live board's
+    copper on no net. Raises ``KicadSpecctraError`` when KiCad could not import or save,
+    ``RoutedCopperDisagrees`` when an item is in one diff only, and ``BoardChangedDuringRouting`` when the live board's
     files are no longer the snapshot's."""
     source = Path(snapshot["source_pcb"])
     base = Path(snapshot["snapshot_pcb"])
@@ -1081,23 +1112,30 @@ def import_ses_with_kicad(snapshot: dict, ses_path: str | Path, work_dir: str | 
     try:
         delta = krt_backend.route_delta(base, routed, digits=6)  # 1 nm: close to copper already there is still new
         raw = raw_copper_delta(write_layer.load(base), write_layer.load(routed))
+        before = list(raw_copper(write_layer.load(base)).elements())
     except raw_geometry.RawGeometryError as exc:
         raise KicadSpecctraError(f"a net of the board or of the routed copy is unreadable: {exc}") from exc
     added_kinds = Counter(key[0] for key in raw["added"].elements())
-    if (added_kinds["segment"], added_kinds["via"]) != (len(delta["trace_specs"]), len(delta["via_specs"])):
-        raise KicadSpecctraError(
-            f"the routed copy's new copper does not diff the same two ways: raw S-expressions "
-            f"{dict(added_kinds)}, route_delta {len(delta['trace_specs'])} segments and "
-            f"{len(delta['via_specs'])} vias"
+    origin = tuple(write_layer.load_pcb(base).board_origin)  # the frame of route_delta's specs
+    compared = ses_copper.compare(
+        [key for key in raw["added"].elements() if key[0] != "arc"], [key for key in before if key[0] != "arc"],
+        delta["trace_specs"], delta["via_specs"], origin,
+    )
+    if compared["one_reader"]:
+        raise RoutedCopperDisagrees(
+            f"the routed copy's new copper does not diff the same two ways, so nothing of it is taken: "
+            f"{len(compared['one_reader'])} item(s) only one reader has: {ses_copper.said(compared['one_reader'])}",
+            compared["one_reader"], compared["left_out"],
         )
     # The apply writes segments and vias only: the routed copy's arcs are not applied, so they
     # are left out of the expected copper and flagged (``arcs_not_applied``); those
     # connections stay unrouted on the board (review round 1, finding 6).
     summary["arcs_not_applied"] = added_kinds["arc"]
+    summary["copper_left_out"] = ses_copper.left_out_report(compared["left_out"])
     return {
-        "trace_specs": delta["trace_specs"],
-        "via_specs": delta["via_specs"],
-        "expected_copper": sorted(key for key in raw["added"].elements() if key[0] != "arc"),
+        "trace_specs": compared["trace_specs"],
+        "via_specs": compared["via_specs"],
+        "expected_copper": compared["expected_copper"],
         "removed_copper": sum(raw["removed"].values()),
         "lost_copper": lost_copper(base, routed),
         "routed_pcb": str(routed),
@@ -2903,9 +2941,13 @@ def _freerouting_attempt(
                           **({"java_path": java_path} if java_path else {}))
     try:
         imported = import_ses_with_kicad(export, ses, attempt_dir / "routed")
-    except KicadSpecctraError as exc:
-        exc.args = (f"{_dropped_prefix(log.get('environment_dropped'))}{exc}",)
-        raise
+    except Exception as exc:
+        failed = exc if isinstance(exc, KicadSpecctraError) else KicadSpecctraError(f"{type(exc).__name__}: {exc}")
+        failed.session_file = _keep_session(ses)  # a run of minutes is not lost with the scratch folder
+        kept = (f" The router's session file is kept: {failed.session_file}" if failed.session_file
+                else " The router's session file could not be kept.")
+        failed.args = (f"{_dropped_prefix(log.get('environment_dropped'))}{failed}.{kept}",)
+        raise failed from exc
     return {"freerouting_log": log, **imported}
 
 
@@ -3364,6 +3406,13 @@ def build(mcp: MCPServer) -> list[str]:
         Freerouting runs is refused: `status: refused`, `ok: false`,
         `code: board_changed_during_routing`, no proposal. Run it again on the
         saved board.
+
+        A track or via of the session that equals one on the board or another new
+        one, and a length-0 track at the end of an at least as wide one, are not
+        written; `ses_import.copper_left_out` names each. An item that only one of
+        two readers of the imported board has refuses the import
+        (`copper_only_one_reader_has`). A refused import names the kept session
+        file in `session_file`.
         """
         path = Path(pcb_path)
         if not path.is_file():
@@ -3389,10 +3438,11 @@ def build(mcp: MCPServer) -> list[str]:
                 attempt = _freerouting_attempt(export, work, max_passes=max_passes, timeout=timeout_seconds,
                                                java_path=java_path)
             except BoardChangedDuringRouting as exc:
-                return _board_changed(exc)
+                return _board_changed(exc, **_import_failure_fields(exc))
             except KicadSpecctraError as exc:
                 other = _other_router("freerouting") if isinstance(exc, KicadPythonUnavailable) else ""
-                return _incomplete(f"KiCad's Specctra export or SES import failed: {exc}" + other)
+                return _incomplete(f"KiCad's Specctra export or SES import failed: {exc}" + other,
+                                   **_import_failure_fields(exc))
             except FreeroutingError as exc:
                 return _incomplete(f"Freerouting failed: {exc}")
 
@@ -3499,7 +3549,8 @@ def build(mcp: MCPServer) -> list[str]:
         net class's width and clearance as the board defines them; a retry
         never rewrites them. As with propose_route_with_freerouting, a board
         saved while Freerouting runs is refused with
-        `code: board_changed_during_routing` and no proposal.
+        `code: board_changed_during_routing` and no proposal. Copper left out of the
+        session and a refused import answer as there, per attempt (`attempts`).
 
         `java_path` (optional): an existing java executable to run Freerouting with. Without it java
         is looked up in JAVA_PATH, JAVA_HOME, PATH, `.tools` of the boardproof checkout and the install folders;
@@ -3687,12 +3738,12 @@ def build(mcp: MCPServer) -> list[str]:
                 try:
                     attempt = _freerouting_attempt(export, attempt_dir, timeout=timeout_seconds, java_path=java_path, **parameters)
                 except BoardChangedDuringRouting as exc:
-                    return _board_changed(exc, attempts=attempts)
+                    return _board_changed(exc, attempts=attempts, **_import_failure_fields(exc))
                 except FreeroutingError as exc:
                     attempts.append({**head, "error": f"Freerouting failed: {exc}"})
                     break
                 except KicadSpecctraError as exc:
-                    attempts.append({**head, "error": f"KiCad's SES import failed: {exc}"})
+                    attempts.append({**head, "error": f"KiCad's SES import failed: {exc}", **_import_failure_fields(exc)})
                     break
 
                 if dropped := attempt["freerouting_log"].get("environment_dropped"):
