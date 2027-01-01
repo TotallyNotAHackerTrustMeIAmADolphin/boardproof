@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 from kicad_tools.sexp import parse_string
 
 from boardproof import owner_report, part_review
 from boardproof import pre_order_check as poc
+from tests import test_pre_order_check as base
 from tests.test_passive_distance import fp, pad, two
-from tests.test_pre_order_check import _project, _run, stubbed  # noqa: F401 - stubbed is a fixture
 
+stubbed = base.stubbed  # the gate and the export as stubs
 NOTHING_LEFT_OUT = {"status": "ok", "not_in_bom": []}
 
 
@@ -102,11 +101,11 @@ def test_without_the_parts_list_the_schematics_dnp_is_not_known():
     assert "schematic" in _lines(parts, "incomplete")[0]
 
 
-def test_the_pre_order_check_tells_the_owner_as_a_thing_to_judge(tmp_path, monkeypatch, stubbed):  # noqa: F811
+def test_the_pre_order_check_tells_the_owner_as_a_thing_to_judge(tmp_path, monkeypatch, stubbed):
     found = ([("warnings", owner_report.Said("C4 '100pF' stands out", kind=owner_report.JUDGE))],
              {"values": [{"reference": "C4"}], "marked": [], "not_listed": []})
     monkeypatch.setattr(part_review, "review", lambda *_a: found)
-    result = _run(_project(tmp_path), tmp_path / "order")
+    result = base._run(base._project(tmp_path), tmp_path / "order")
     assert result["states"]["part_review"] == "warnings" and result["items"]["part_review"]["values_count"] == 1
     assert "Parts to look at: C4 '100pF' stands out" in result["small_or_to_judge"]
     [said] = [s for s in result[owner_report.KEY]["small_or_to_judge"] if "C4 '100pF'" in s]
