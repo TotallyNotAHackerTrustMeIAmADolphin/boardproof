@@ -296,44 +296,38 @@ def _capacitor_lines(scene: _Scene, power_nets: set[str]) -> dict[int, int]:
     return lines
 
 
-def _supply_pads(scene: _Scene, every: dict, marks: _Marks) -> None:
-    """The decoupling check's gaps seen from the supply pad: its nearest capacitor, and a mark where that one is too far."""
+def _supply_pads(scene: _Scene, every: dict, served: dict, marks: _Marks) -> None:
+    """The decoupling check seen from the supply pad. ``served``: its ``pins`` (issue 924), the fitted capacitors of each pad
+    with the gap and the gap surely not exceeded (never, for one not proven to go to ground)."""
     bound = every["threshold_mm"]
-    pins: dict[tuple[str, str, str], list[tuple[str, dict]]] = {}
-    for row in every["capacitors"]["items"]:
-        for pair in row["pairs"]:
-            pins.setdefault((pair["ic"], pair["pin"], row["net"]), []).append((row["capacitor"], pair))
-    unmeasured: set[str] | None = set()  # nets with a capacitor the check did not measure; None: any net may have one
-    if not every["capacitors"]["all_listed"]:
-        unmeasured = None
-    for skip in every["skipped"]:
-        if unmeasured is None or skip["reason"] in (decoupling_check.BULK, "both_pads_on_one_net", "no_supply_pin_on_net"):
+    same = {(pair["ic"], pair["pin"], row["net"], row["capacitor"]) for row in every["capacitors"]["items"]
+            for pair in row["pairs"] if pair["same_side"]}
+    unsure = served["unsure_nets"]
+    bare = []
+    for (ic, number, net), found in sorted(served["pins"].items()):
+        pad = f"{ic}.{number}"
+        if not found:
+            bare.append(pad)
             continue
-        nets = [skip["net"]] if "net" in skip else skip.get("nets")
-        unmeasured = None if nets is None else unmeasured | set(nets)
-    for (ic, number, net), found in sorted(pins.items()):
-        same = [f for f in found if f[1]["same_side"]]
-        close = [f for f in same if f[1]["gap_mm"] <= bound]
-        if any(not f[1].get("outline_not_exact") for f in close):
+        here = [f for f in found if (ic, number, net, f[2]) in same]
+        close = [f for f in here if f[0] <= bound]
+        if any(sure <= bound for _gap, sure, _capacitor in close):
             continue
-        # "judged": a capacitor the check skips or leaves out by its reference may be nearer than this one
-        capacitor, pair = min(close or same or found, key=lambda f: (f[1]["gap_mm"], f[0]))
-        entry = {"pad": f"{ic}.{number}", "net": net, "nearest_judged_capacitor": capacitor, "gap_mm": pair["gap_mm"], "same_side": bool(same)}
+        gap, _sure, capacitor = min(close or here or found, key=lambda f: (f[0], f[2]))
+        # "judged": one the check leaves out by its reference may be nearer than this one
+        entry = {"pad": pad, "net": net, "nearest_judged_capacitor": capacitor, "gap_mm": round(gap, 4), "same_side": bool(here)}
         if close:
-            marks.no_line.append({**entry, "reason": "the pad outlines are not exact: whether the capacitor is near enough is not known"})
-        elif unmeasured is None or net in unmeasured:
-            marks.no_line.append({**entry, "reason": "a capacitor the check did not measure may be the near one"})
+            reason = "a capacitor within the bound is not proven to serve it (inexact outlines, or not to ground)"
+        elif net in unsure or not every["capacitors"]["all_listed"]:
+            reason = "a capacitor the check did not measure may be the near one"
         elif not (pads := _pads_of(scene, ic, number, net)):
-            marks.no_line.append({**entry, "reason": "the pad was not found in the picture's reading"})
+            reason = "the pad was not found in the picture's reading"
         else:
-            label = f"{ic}.{number}: judged {capacitor} {'' if same else 'other side, '}{pair['gap_mm']:.1f} mm"
+            label = f"{pad}: judged {capacitor} {'' if here else 'other side, '}{gap:.1f} mm"
             marks.pads.append({**entry, "_pads": pads, "_label": label})
-    # a supply pad the check has no capacitor for: named, not marked
-    power = {row["net"] for row in every["classification"]["power_nets"]}
-    chips = set(every["classification"]["ics"])
-    bare = sorted({f"{scene.parts[p.part].reference}.{p.number}" for p in scene.pads
-                   if p.net in power and scene.parts[p.part].reference in chips and (scene.parts[p.part].reference, p.number, p.net) not in pins})
-    if bare:
+            continue
+        marks.no_line.append({**entry, "reason": reason})
+    if bare:  # no capacitor to measure: named, not marked
         marks.gaps[_BARE] = bare
 
 
@@ -355,7 +349,8 @@ def _marks(path: Path, root: Any, scene: _Scene, power_nets: list[str] | None) -
             marks.no_line.append({**entry, "reason": "the pad was not found in the picture's reading"})
 
     every: dict = {}
-    report = run(decoupling_check.check_decoupling_placement, every=every)
+    served: dict = {}
+    report = run(decoupling_check.check_decoupling_placement, every=every, pins=served)
     if report.get("status") == "error":
         marks.gaps["check_decoupling_placement"] = [f"not run: {report.get('reason')}"]
     else:
@@ -367,7 +362,7 @@ def _marks(path: Path, root: Any, scene: _Scene, power_nets: list[str] | None) -
                 near = row["nearest"]
                 capacitor_line({"capacitor": row["capacitor"], "pin": f"{near['ic']}.{near['pin']}", "gap_mm": near["gap_mm"],
                                 "status": row["status"]}, row["capacitor"], row["supply_pad"], row["net"])
-        _supply_pads(scene, every, marks)
+        _supply_pads(scene, every, served, marks)
     report = run(passive_distance.check_passive_distance, detail=True)
     if report.get("status") == "error":
         marks.gaps["check_passive_distance"] = [f"not run: {report.get('reason')}"]

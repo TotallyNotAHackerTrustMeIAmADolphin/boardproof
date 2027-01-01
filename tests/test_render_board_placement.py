@@ -316,8 +316,8 @@ def test_a_pad_with_a_near_capacitor_gets_nothing_and_one_not_measured_is_not_ri
 
     def skipped(*args, every, **kwargs):
         report = real(*args, every=every, **kwargs)
-        every["capacitors"]["items"][0]["pairs"][0]["gap_mm"] = 9.0
-        every["skipped"] = [{"reference": "C7", "reason": "pad_copper_not_measured", "net": "+3V3"}]
+        kwargs["pins"]["pins"] = {key: [(9.0, 9.0, c) for _gap, _sure, c in found] for key, found in kwargs["pins"]["pins"].items()}
+        kwargs["pins"]["unsure_nets"] = {"+3V3"}
         return report
 
     monkeypatch.setattr(placement_view.decoupling_check, "check_decoupling_placement", skipped)
@@ -395,16 +395,14 @@ def test_the_summary_says_when_pictures_lack_something_and_when_boards_do_not_co
     assert _render(board, tmp_path / "out")["summary"].startswith("The pictures lack 1 picture(s)")
 
 
-def _judge(board: Path, tmp_path: Path, *capacitors: tuple[str, float, bool, bool], all_listed: bool = True):
-    """``_supply_pads`` on a check report where U1.8 has these capacitors: (reference, gap, same side, outlines inexact)."""
+def _judge(board: Path, tmp_path: Path, *capacitors: tuple[str, float, bool, float], unsure: tuple[str, ...] = (), all_listed: bool = True):
+    """``_supply_pads`` on a check report where U1.8 has these: (reference, gap, same side, gap surely not exceeded)."""
     scene = _render(board, tmp_path) and placement_view.read_scene(write_layer.load(board), (128.5, 90.0))
-    items = [{"capacitor": c, "net": "+3V3", "pairs": [{"ic": "U1", "pin": "8", "gap_mm": gap, "same_side": same,
-                                                        **({"outline_not_exact": True} if inexact else {})}]}
-             for c, gap, same, inexact in capacitors]
-    every = {"threshold_mm": 1.5, "skipped": [], "capacitors": {"items": items, "all_listed": all_listed},
-             "classification": {"ics": ["U1"], "power_nets": [{"net": "+3V3"}]}}
+    items = [{"capacitor": c, "net": "+3V3", "pairs": [{"ic": "U1", "pin": "8", "same_side": same}]} for c, _gap, same, _sure in capacitors]
+    every = {"threshold_mm": 1.5, "capacitors": {"items": items, "all_listed": all_listed}}
+    served = {"pins": {("U1", "8", "+3V3"): [(gap, sure, c) for c, gap, _same, sure in capacitors]}, "unsure_nets": set(unsure)}
     marks = placement_view._Marks()
-    placement_view._supply_pads(scene, every, marks)
+    placement_view._supply_pads(scene, every, served, marks)
     return marks
 
 
@@ -413,11 +411,22 @@ def test_what_rings_a_supply_pad(board: Path, tmp_path: Path) -> None:
         marks = _judge(board, tmp_path, *capacitors, **kwargs)
         return [r["nearest_judged_capacitor"] for r in marks.pads], [r["nearest_judged_capacitor"] for r in marks.no_line]
 
-    assert ringed(("C1", 0.1, False, False)) == (["C1"], [])  # on the other side it serves nothing
-    assert ringed(("C1", 5.0, True, False), ("C2", 0.5, False, False)) == (["C1"], [])
-    assert ringed(("C1", 0.1, True, True)) == ([], ["C1"])
-    assert ringed(("C1", 0.1, True, True), ("C2", 0.5, True, False)) == ([], [])  # C2 is surely near
-    assert ringed(("C1", 5.0, True, False), all_listed=False) == ([], ["C1"])
+    never = float("inf")
+    assert ringed(("C1", 0.1, False, 0.1)) == (["C1"], [])  # on the other side it serves nothing
+    assert ringed(("C1", 5.0, True, 5.0), ("C2", 0.5, False, 0.5)) == (["C1"], [])
+    assert ringed(("C1", 0.1, True, never)) == ([], ["C1"])
+    assert ringed(("C1", 0.1, True, never), ("C2", 0.5, True, 0.5)) == ([], [])  # C2 is surely near
+    assert ringed(("C1", 5.0, True, 5.0), unsure=("+3V3",)) == ([], ["C1"])
+    assert ringed(("C1", 5.0, True, 5.0), all_listed=False) == ([], ["C1"])
+
+
+def test_a_capacitor_that_is_not_fitted_serves_no_pad(tmp_path: Path) -> None:
+    board = _board(tmp_path / "f.kicad_pcb", {**PARTS, "C1": (15.5, 13.0)}, {**NETS, "+3V3": ["U1.1", "C1.1"], "GND": ["C1.2", "U1.4"]})
+    root = write_layer.load(board)
+    next(n for n in root.children if n.name == "footprint" and placement_view.rg.reference_of(n) == "C1").append(parse_string("(attr smd dnp)"))
+    write_layer.save(root, board)
+    result = _render(board, tmp_path / "out")
+    assert result["not_judged"]["supply_pads_without_a_capacitor_to_measure"] == ["U1.1"]
 
 
 def test_the_choice_of_nets_and_parts_holds_for_pads(board: Path, tmp_path: Path, monkeypatch) -> None:
@@ -428,7 +437,7 @@ def test_the_choice_of_nets_and_parts_holds_for_pads(board: Path, tmp_path: Path
 
     def skipped(*args, every, **kwargs):
         report = real(*args, every=every, **kwargs)
-        every["skipped"] = [{"reference": "C7", "reason": "pad_copper_not_measured", "net": "+3V3"}]
+        kwargs["pins"]["unsure_nets"] = {"+3V3"}
         return report
 
     monkeypatch.setattr(placement_view.decoupling_check, "check_decoupling_placement", skipped)
