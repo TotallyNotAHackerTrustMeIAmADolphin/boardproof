@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from kicad_tools.sexp import parse_string
 
-from boardproof import owner_report, part_review, write_layer
+from boardproof import model_paths, owner_report, part_review, project_check, write_layer
 from boardproof import pre_order_check as poc
 from tests import test_pre_order_check as base
 from tests.test_passive_distance import fp, pad, two
@@ -143,6 +143,13 @@ def test_a_footprint_without_a_3d_model_is_named_on_the_line_of_things_to_judge(
     assert result["items"]["part_review"]["no_model"] == [{"reference": "R1", "footprint": "Resistor_SMD:R_0805_2012Metric"}]
     [said] = [s for s in result["small_or_to_judge"] if "3D model" in s]
     assert said.startswith("Parts to look at") and said.endswith(": R1")
+    # the schematic check counts them beside all_resolved, and no verdict of its changes
+    checked = model_paths.check_board(pcb)
+    assert (checked["footprints_without_model"], checked["footprints_without_model_count"]) == (["R1"], 1)
+    assert project_check.check_project(
+        str(pcb.with_suffix(".kicad_sch")), None, None,
+        lambda _sheet: {"status": "ok", "unconnected_pins": [], "no_connect_pins": [], "connection_issues": [],
+                        "missing_from_netlist": []})["totals"]["footprints_without_model"] == 1
 
 
 def _bare(ref: str, lib: str, attr: str = "", *pads: str, extra: str = "") -> str:

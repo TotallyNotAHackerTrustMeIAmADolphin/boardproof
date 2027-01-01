@@ -6050,6 +6050,9 @@ def build(mcp: MCPServer) -> list[str]:
         picture of the board is not reliable, and kicad-cli pcb render does not say so. A 2D plot is not affected. Lists are cut to 20
         without detail (never in a status incomplete answer). totals.model_paths_unresolved, model_paths_not_checked and model_paths_may_be_replaced count the paths; any above 0, or a board that cannot
         be read, makes no_findings false and changes neither status, ok nor covered. Only the path is checked, not the content of the file.
+        all_resolved speaks only of the paths a footprint names: model_paths.footprints_without_model (counted in
+        totals.footprints_without_model) names the footprints that name no 3D model that is drawn, so a 3D picture does not show them;
+        proven net ties, mounting holes, test points and fiducials are left out. It changes no other result.
         library_model_paths (issue 719, when the project has a footprint library) checks the same way the models of every footprint in the
         .pretty libraries of the project (not those in *-backups, version control,
         cache or virtualenv folders), per library and footprint: unresolved and not_checked. libraries_not_checked names what was
