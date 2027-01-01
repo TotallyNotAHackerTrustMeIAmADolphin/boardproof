@@ -3081,7 +3081,7 @@ def build(mcp: MCPServer) -> list[str]:
         share; pin_tracks names what was taken and the points written. Refused: a pad name that names no
         pad or several, pads of different nets or on no net, a pad without proven copper at its point on
         the layer, a net class width that cannot be read. Which layer and way is free is not searched:
-        read copper_shorts.
+        read copper_shorts, copper_counts and copper_summary.
 
         start and end are required in a segment spec.
         Defaults there: width_mm 0.25, layer "F.Cu", net none; the net class width is not read, so
