@@ -428,3 +428,11 @@ def test_the_short_answer_stays_long_when_there_is_no_file_for_the_lists(pcb, mo
     monkeypatch.setenv(output_detail.ENV_VAR, "relative")
     result = _tool("place_footprints")(str(pcb), [ON_GND])
     assert result["copper_hits"]["R1"] and result["lost_connections"] and "error" in result["copper_full_lists"], result
+
+
+def test_a_proposal_keeps_its_full_copper_lists_outside_the_project(pcb) -> None:
+    before = sorted(pcb.parent.rglob("*"))
+    proposed = _tool("propose_autoplacement")(str(pcb), ["R1"])
+    kept = Path(proposed["copper_full_lists"]["path"])
+    assert not kept.is_relative_to(pcb.parent) and json.loads(kept.read_text(encoding="utf-8"))["lost_connections"]
+    assert sorted(pcb.parent.rglob("*")) == before
