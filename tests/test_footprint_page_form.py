@@ -374,7 +374,8 @@ def _odd_part(folder: Path) -> Path:
     footprint = write_layer.load(_stock(SHT4X))
     zone = next(c for c in footprint.children if not c.is_atom and c.name == "zone")
     zone.children[:] = [c for c in zone.children if c.is_atom or c.name != "polygon"]
-    points = lambda: _node("pts", _at("xy", 1, 2), _at("xy", 5, 2), _node("arc", _at("start", 5, 8), _at("mid", 3, 9), _at("end", 1, 8)))
+    def points() -> Any:
+        return _node("pts", _at("xy", 1, 2), _at("xy", 5, 2), _node("arc", _at("start", 5, 8), _at("mid", 3, 9), _at("end", 1, 8)))
     zone.append(_node("polygon", points()))
     zone.append(_node("filled_polygon", _node("layer", write_layer.string("F.Cu")), points()))
     folder.mkdir(exist_ok=True)
