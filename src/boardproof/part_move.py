@@ -34,6 +34,7 @@ from boardproof import (
     decoupling_copper,
     drc_compare,
     guided_route,
+    muted_checks,
     net_groups,
     net_propagation,
     ratsnest,
@@ -398,6 +399,12 @@ def _figures(root: Any, nets: set[str]) -> dict[str, dict]:
     return out
 
 
+def _decides(finding: dict) -> bool:
+    """Whether a new finding keeps the answer from being clean. A finding of a copper check counts at any severity, as
+    in the gate: a project that lowers a check, or ignores one (the scratch runs set it to warning), hides nothing."""
+    return finding.get("severity") != "warning" or finding.get("type") in muted_checks.COPPER_CHECKS or finding.get("type") in _DANGLING
+
+
 def _judge(before: dict, after: dict, states: list[str], name: str) -> dict:
     """What KiCad's DRC says of ``after`` and not of ``before`` (two results of ``guided_route._measure``)."""
     new: list[dict] = []
@@ -407,8 +414,8 @@ def _judge(before: dict, after: dict, states: list[str], name: str) -> dict:
         new += [f for f in drc_compare.new_findings(was["run"], after[state]["run"], name) if f not in new]
         opened += [o for o in net_groups.opened(was["unconnected"], after[state]["unconnected"]) if o not in opened]
     return {
-        "new_errors": [f for f in new if f.get("severity") != "warning" or f.get("type") in _DANGLING],
-        "new_warnings": [f for f in new if f.get("severity") == "warning" and f.get("type") not in _DANGLING],
+        "new_errors": [f for f in new if _decides(f)],
+        "new_warnings": [f for f in new if not _decides(f)],
         "opened": opened,
         "open_links": {"before": net_groups.counts((before.get(states[-1]) or before["stored"])["unconnected"]),
                        "after": net_groups.counts(after[states[-1]]["unconnected"])},
@@ -465,6 +472,11 @@ def propose_part_move(pcb_path: str | Path, moves: list[dict], traces: list[dict
         before = write_layer.load(src)
         if problems := _move_problems(moves, before):
             return _stage_refusal("moves", problems)
+        rules = changed_copper.PairClearances(src, []).rules
+        if muted := [r.name for r in rules if r.severity == "ignore"]:
+            return {"status": "incomplete", "revision_token": None,
+                    "reason": f"custom rule(s) {', '.join(map(repr, muted))} set severity ignore, so KiCad does not report what they "
+                              "forbid: set a reported severity first"}
         if teardrops := zone_refill._teardrop_reason(before):
             return {"status": "incomplete", "revision_token": None, "reason": teardrops}
         with tempfile.TemporaryDirectory(prefix="part_move_") as tmp:

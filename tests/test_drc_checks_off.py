@@ -124,6 +124,7 @@ _NOTHING_TO_NAME = {
     "drc_compare",  # the comparison itself
     "dangling_copper",  # refuses an ignored dangling check and an ignored unconnected_items
     "guided_route",  # sets an ignored check to warning on its scratch copy; a rule that ignores refuses
+    "part_move",  # guided_route's runs (ignored checks become warnings); a copper check counts at any severity, a rule that ignores refuses
     "placement_drc_gate",  # passive_placement declares for it
     "silk_text_proof",  # reference_text_placement declares for it
 }

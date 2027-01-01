@@ -245,3 +245,9 @@ def test_the_self_check_fires_on_a_corrupted_write(tools, tmp_path, monkeypatch)
     monkeypatch.setattr(part_move.net_propagation, "source_differences", lambda *_a: [])
     done = tools["confirm_part_move"](str(pcb), proposal["revision_token"])
     assert done["code"] == "write_not_verified" and not (tmp_path / "out").exists(), done
+
+
+def test_a_new_finding_of_a_copper_check_is_never_clean_whatever_its_severity():
+    for kind, severity, decides in (("clearance", "warning", True), ("track_dangling", "warning", True),
+                                    ("silk_overlap", "warning", False), ("silk_overlap", "error", True)):
+        assert part_move._decides({"type": kind, "severity": severity}) is decides, (kind, severity)
