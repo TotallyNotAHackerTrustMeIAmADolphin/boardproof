@@ -73,7 +73,7 @@ def changes(before: Any, after: Any, *, kinds: tuple[str, ...] | None = None, go
         if mixed and {w for _n, w in came} - {w for _n, w in lost}:
             raise NotCompared(f"items share the uuid {uuid} and differ in net, and their places changed")
         for (net, where), count in sorted(lost.items()):
-            there = sorted(n for n, w in came if w == where) or sorted(n for n, _w in came)
+            there = sorted(n for n, w in came if w == where)
             found += [{"uuid": uuid, "kind": kind, "old_net": net, "new_net": there[0] if there else None}] * count
     return found
 

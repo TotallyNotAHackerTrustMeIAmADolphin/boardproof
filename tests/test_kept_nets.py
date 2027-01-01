@@ -128,6 +128,11 @@ def test_a_removed_twin_of_a_shared_uuid_is_gone_and_not_a_changed_net(gone_is_c
     assert [(c["old_net"], c["new_net"]) for c in changed] == found
 
 
+def test_the_removed_one_of_a_shared_uuid_is_not_given_the_other_ones_new_net() -> None:
+    changed = kept_nets.changes(_tree(_seg("d", "A"), _seg("d", "B", 5)), _tree(_seg("d", "C", 5)), gone_is_change=False)
+    assert [(c["old_net"], c["new_net"]) for c in changed] == [("A", None), ("B", "C")]
+
+
 def test_shared_uuid_items_of_two_nets_that_moved_are_not_compared() -> None:
     with pytest.raises(kept_nets.NotCompared):
         kept_nets.changes(_tree(_seg("d", "A"), _seg("d", "B", 5)), _tree(_seg("d", "A", 9), _seg("d", "B", 5)))
