@@ -286,13 +286,19 @@ def test_confirm_route_and_add_traces_refuse_a_lock_that_was_not_written(tmp_pat
     assert pcb.read_bytes() == before
 
 
-def test_confirm_route_says_that_a_skipped_duplicate_is_not_locked(tmp_path: Path) -> None:
+def test_confirm_route_says_that_a_skipped_duplicate_is_not_locked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     pcb, tools = make_board(tmp_path), _tools()
     spec = {"start": [4, 10], "end": [16, 10], "width_mm": 0.25, "layer": "F.Cu", "net": "SIG"}
     tools["add_traces"](str(pcb), [spec], check_copper=False)
     bound, _ = checkpoint.bind_project(pcb)
     done = tools["confirm_route"](str(pcb), routing._register_proposal(pcb, [spec], [], bound=bound), locked=True)
     assert done["status"] == "incomplete" and "lock_copper" in done["reason"] and _locks(pcb) == [False], done
+
+    # not measured and not all locked: the answer gives both reasons
+    monkeypatch.setattr(routing, "_drc_of_board", lambda *_a: {"status": "incomplete", "reason": "no kicad-cli"})
+    done = tools["confirm_route"](str(pcb), routing._register_proposal(pcb, [spec], [], bound=checkpoint.bind_project(pcb)[0]),
+                                  locked=True)
+    assert "not measured" in done["reason"] and "lock_copper" in done["reason"], done
 
 
 def test_via_confirms_refuse_a_lock_that_was_not_written(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

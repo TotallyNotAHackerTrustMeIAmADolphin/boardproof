@@ -3649,8 +3649,8 @@ def build(mcp: MCPServer) -> list[str]:
         if unmeasured:
             confirmed.update(status="incomplete", reason="the route was applied, but not measured: " + "; ".join(unmeasured))
         if locked and any(write_check["duplicates_skipped"].values()):
-            confirmed.update(status="incomplete", reason="some of the route is already on the board, was not written and "
-                             "so is not locked: lock it with lock_copper")
+            reason = "some of the route is already on the board, was not written and so is not locked: lock it with lock_copper"
+            confirmed.update(status="incomplete", reason="; ".join(filter(None, (confirmed.get("reason"), reason))))
         if router_flags:
             confirmed["router_flags_acknowledged"] = router_flags
         return net_propagation.with_net_check(confirmed, before, pcb_path)

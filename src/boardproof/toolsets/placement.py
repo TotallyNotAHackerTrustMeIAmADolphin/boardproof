@@ -1825,9 +1825,8 @@ def build(mcp: MCPServer) -> list[str]:
         propose_testpoint_placement,
         name="propose_testpoint_placement",
         description=(
-            "locked=true has the confirm write the added vias and tracks locked (the test points stay unlocked). "
             "Dry run: move test points onto copper their nets already have: a spot on the net's tracks or stored zone fill, on the "
-            "side the test point is on (it is never flipped). Give testpoints (references), or nets (every test point on them), or neither (every "
+            "side the test point is on (it is never flipped). locked=true has the confirm write the added vias and tracks locked (the test points stay unlocked). Give testpoints (references), or nets (every test point on them), or neither (every "
             "test point: reference TP<digit> or a library id naming TestPoint). A spot keeps the board's own clearances "
             "(net class, custom rules, board minimums, holes, board edge) from other copper and from vias and pads of its own net, stays out of rule areas and out "
             "of other courtyards; pour of other nets does not block, the refill moves it back. Its present position does not matter. Of the free spots those go first where nothing was seen within the "
