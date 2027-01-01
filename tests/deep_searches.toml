@@ -306,7 +306,6 @@
 "_footprint_facts" = { at = 1 }
 "_unlinked" = { computed = 1, layer = 1 }
 "_unlinked.zone_shape" = { fill = 1, layer = 3 }
-"_item_shape" = { layer = 2 }
 "_item_shape.nums" = { computed = 1 }
 "_item_text" = { uuid = 1 }
 "_new_property" = { at = 1, layer = 1 }

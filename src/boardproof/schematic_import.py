@@ -1600,20 +1600,21 @@ def _net_map(
         f"swap: {old} (pads {pads_of(old)}; {copper_of[old]}) -> {new} while {new} -> {', '.join(sorted(moving[new]))}"
         for old, new in sorted(net_map.items()) if new in moving and new not in goes_on
     ]
-    for old in sorted(goes_on & set(with_copper)):
+    reach: dict[str, set[str]] = {}
+    for old in moving:
         reached: set[str] = set()
         front = [old]
         while front:
-            for name in moving.get(front.pop(), set()) - reached:
+            here = front.pop()
+            for name in moving.get(here, set()) - {here} - reached:  # a net that goes on keeping a pad is no move
                 reached.add(name)
-                if name != old:
-                    front.append(name)
-        # old is in moving[old] (it goes on): it counts as reached again only over another net
-        back = sorted(n for n in reached - {old} if old in moving.get(n, set()))
-        if back:
-            problems.append(f"swap: pads move both ways between {old} (pads {pads_of(old)}) and {', '.join(back)}")
-        problems += [f"swap: a pad of {old} gets the name {new}, whose copper moves to {net_map[new]}"
-                     for new in sorted(moving[old] - {old}) if new in net_map]
+                front.append(name)
+        reach[old] = reached
+    circles = {frozenset(n for n in reach[old] | {old} if n == old or old in reach.get(n, set())) for old in moving}
+    for circle in sorted(sorted(c) for c in circles if len(c) > 1 and c & set(with_copper)):
+        problems.append(f"swap: pads move both ways between {circle[0]} (pads {pads_of(circle[0])}) and {', '.join(circle[1:])}")
+    problems += [f"swap: a pad of {old} gets the name {new}, whose copper moves to {net_map[new]}"
+                 for old in sorted(goes_on & set(with_copper)) for new in sorted(moving[old] - {old}) if new in net_map]
     if problems:
         raise _Blocked(
             "renetting existing pads would move copper of one net to several nets or several nets onto one: "
@@ -1665,7 +1666,8 @@ def _net_map(
                         "then run propose_schematic_import again; an island is not guessed")
     if unjudged:
         problems.append("renetting existing pads cannot be judged: a zone was not read, so this copper is not shown "
-                        "linked to a pad of its old net: " + " | ".join(unjudged))
+                        "linked to a pad of its old net: " + " | ".join(unjudged) + ". Refill the zones (propose_zone_refill, "
+                        "confirm_zone_refill), then run propose_schematic_import again")
     if problems:
         raise _Blocked(". ".join(problems))
     return net_map, leaving, not_linked
@@ -1712,7 +1714,8 @@ def _held_pads(
             found = [_touches(node, p, layers) for p in mine if p.carries_copper]
             if any(t is not False for t in found):
                 entry: dict[str, Any] = {"kind": node.name, "uuid": raw_geometry.direct_uuid(node), "net": net,
-                                         "layers": [str(v) for v in raw_geometry.child(node, "layers" if node.name == "via" else "layer").values],
+                                         "layers": [str(v) for tag in ("layer", "layers")
+                                                    if (token := raw_geometry.child(node, tag)) is not None for v in token.values],
                                          "touches": True if True in found else None}
                 for key in ("at",) if node.name == "via" else ("start", "mid", "end"):
                     point = raw_geometry.child(node, key)
@@ -2235,7 +2238,8 @@ def _arc_points(start: list[float], mid: list[float], end: list[float]) -> list[
 
 
 def _item_shape(node: Any, board_layers: list[str]) -> tuple[list[str], float, list[tuple[float, float]]]:
-    """``(layers, half width, polyline)`` of a top-level track, arc or via, from its raw tokens."""
+    """``(layers, half width, polyline)`` of a top-level track, arc or via, from its raw tokens. ``layers`` are the
+    copper layers of the board it is on: empty for a track or arc that names none (``_touches`` then proves nothing)."""
     def nums(name: str) -> list[float]:
         child = node.find(name)
         if child is None or not child.values:
@@ -2250,12 +2254,13 @@ def _item_shape(node: Any, board_layers: list[str]) -> tuple[list[str], float, l
         # a blind or buried via counts on the layers it spans, from its first to its last named layer
         at = nums("at")
         return board_layers[min(ends): max(ends) + 1], nums("size")[0] / 2, [(at[0], at[1])]
-    layer = str(node.find("layer").values[0]) if node.find("layer") is not None else ""
+    # a track with a solder mask opening is written (layers "F.Cu" "F.Mask") instead of (layer "F.Cu")
+    named = [str(v) for tag in ("layer", "layers") if (token := raw_geometry.child(node, tag)) is not None for v in token.values]
     if node.name == "arc":
         points = _arc_points(nums("start"), nums("mid"), nums("end"))
     else:
         points = [tuple(nums("start")[:2]), tuple(nums("end")[:2])]
-    return [layer], nums("width")[0] / 2, points  # type: ignore[return-value]
+    return [n for n in named if n in board_layers], nums("width")[0] / 2, points  # type: ignore[return-value]
 
 
 def _touches(node: Any, pad: Any, board_layers: list[str]) -> bool | None:
@@ -2263,13 +2268,16 @@ def _touches(node: Any, pad: Any, board_layers: list[str]) -> bool | None:
     layers, half, points = _item_shape(node, board_layers)
     pairs = list(zip(points, points[1:], strict=False)) or [(points[0], points[0])]
     unknown = False
-    for layer in layers:
+    unnamed = not layers  # no copper layer read: clear only when clear on every copper layer
+    if unnamed and not board_layers:
+        return None
+    for layer in layers or board_layers:
         for a, b in pairs:
             g = _segment_gap(pad, layer, a, b, half)
             if g is None:
                 unknown = True
             elif g <= half + _TOUCH_EPS:
-                return True
+                return None if unnamed else True
     return None if unknown else False
 
 

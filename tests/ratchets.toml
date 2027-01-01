@@ -4600,3 +4600,17 @@ function = "_moved.export"
 kind = "write_unchecked"
 code = '''faults.write_unchecked(tree, out)'''
 note = "Issue 928: the netlist kicad-cli exported, with named nodes moved to another net (no design file); write_layer.save takes no (export ...) root, and no edit of the rung-1 sheets gives a GND pin its own net."
+
+[[test_kicad_fault_call]]
+file = "test_import_split_net.py"
+function = "_item_on"
+kind = "write_unchecked"
+code = '''faults.write_unchecked(root, pcb)'''
+note = "Issue 928: a track with no (layer ...), or with a mask layer only, which KiCad does not write: the import must not read it as clear of a pad."
+
+[[test_kicad_fault_call]]
+file = "test_import_split_net.py"
+function = "test_a_changed_project_file_of_a_named_schematic_is_refused"
+kind = "rewrite_bytes"
+code = '''faults.rewrite_bytes(sch.with_suffix('.kicad_pro'), lambda old: old + b'\n')'''
+note = "Issue 928: drift of the project file beside a named schematic, a byte added below the JSON."

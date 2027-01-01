@@ -191,7 +191,7 @@ def test_pads_moving_both_ways_are_a_swap(rev: Path, tmp_path: Path) -> None:
     assert result["status"] == "proposed", result  # +3V3 takes a GND pin, GND takes pins of others: no way back
     result = si.propose_schematic_import(rev, output_dir=tmp_path / "out3",
                                          netlist_exporter=_moved({("R1", "2"): "+3V3", ("C2", "1"): "GND"}))
-    assert result["status"] == "blocked" and "swap: pads move both ways between GND" in result["reason"], result
+    assert result["status"] == "blocked" and "swap: pads move both ways between +3V3" in result["reason"], result
 
 
 def test_a_split_by_a_sheet_edit_agrees_with_the_netlist(rev: Path, tmp_path: Path) -> None:
@@ -256,3 +256,119 @@ async def test_both_tool_texts_say_how_a_split_is_treated() -> None:
     async with Client(build_server(), mode="auto") as client:
         tools = {t.name: t.description for t in (await client.list_tools()).tools}
     assert all(si.SPLIT_SENTENCE in tools[name] for name in ("propose_schematic_import", "confirm_schematic_import"))
+
+
+# --- review round 1 ------------------------------------------------------------------------------
+
+
+def test_a_swap_through_a_net_without_copper_is_refused(rev: Path, tmp_path: Path) -> None:
+    _segment(rev, "D2", "2", "/LED_A", "aaaaaaaa-0928-4000-8000-000000000007")  # only /LED_A has copper, +3V3 goes on
+    result = si.propose_schematic_import(rev, output_dir=tmp_path / "out2", netlist_exporter=_moved(
+        {("D2", "2"): "+3V3", ("R3", "2"): "+3V3", ("C2", "1"): "/LED_A"}))
+    assert result["status"] == "blocked" and "swap:" in result["reason"], result
+
+
+def _item_on(pcb: Path, kind: str, uid: str, layers: tuple[str, ...]) -> None:
+    """A GND track or arc from the centre of R1 pad 2, with ``layers`` as its (layer ...) or (layers ...) token."""
+    root = write_layer.load(pcb)
+    x, y = _centre(pcb, "R1", "2")
+    ends = [_node("start", x, y)] + ([_node("mid", x + 0.4, y + 1.0)] if kind == "arc" else []) + [_node("end", x, y + 2.0)]
+    named = [write_layer.string(v) for v in layers]
+    token = [_node("layer", *named)] if len(named) == 1 else [_node("layers", *named)] if named else []
+    root.children.append(_node(kind, *ends, _node("width", 0.2), *token, _node("net", _net(root, "GND")),
+                               _node("uuid", write_layer.string(uid))))
+    faults.write_unchecked(root, pcb)
+
+
+def _judge(pcb: Path, swaps: list[dict] | None = None, extra_pads: dict | None = None, number: str = "2") -> list[dict]:
+    """``_held_pads`` for R1's pad leaving GND for /TEMP, on the board as it is."""
+    pads = {**si._pad_nets(write_layer.load(pcb)), **(extra_pads or {})}
+    pin_net = {key: sorted(nets)[0] for key, nets in pads.items()}
+    pin_net[("R1", number)] = "/TEMP"
+    present = {ref for ref, _ in pads}
+    return si._held_pads(pcb, [{"reference": "R1", "pad": number, "board_net": "GND", "schematic_net": "/TEMP"}], pads,
+                         pin_net, present, {}, swaps or [], set())
+
+
+@pytest.mark.parametrize(("kind", "layers", "touches"), [
+    ("segment", ("F.Cu", "F.Mask"), True), ("arc", ("F.Cu",), True), ("segment", (), None), ("segment", ("F.Mask",), None),
+], ids=["mask", "arc", "no-layer", "no-copper-layer"])
+def test_copper_at_the_pad_holds_it_however_its_layer_is_written(rev: Path, kind: str, layers: tuple, touches) -> None:
+    _item_on(rev, kind, "aaaaaaaa-0928-4000-8000-000000000008", layers)
+    (held,) = _judge(rev)
+    assert [(i["uuid"], i["touches"]) for i in held["items"]] == [("aaaaaaaa-0928-4000-8000-000000000008", touches)]
+
+
+def test_a_net_that_a_drawing_names_too_holds_the_pad(rev: Path) -> None:
+    root = write_layer.load(rev)
+    root.children.append(_node("gr_line", _node("start", 10.0, 10.0), _node("end", 11.0, 10.0), _node("width", 0.2),
+                               _node("layer", write_layer.string("F.Cu")), _node("net", _net(root, "GND")),
+                               _node("uuid", write_layer.string("aaaaaaaa-0928-4000-8000-000000000009"))))
+    write_layer.save(root, rev)
+    (held,) = _judge(rev)
+    assert "also used by gr_line" in held["why"] and held["items"] == []
+
+
+def test_a_pad_without_geometry_is_held(rev: Path) -> None:
+    (held,) = _judge(rev, extra_pads={("R1", "9"): {"GND"}}, number="9")
+    assert "geometry of the pad is not read" in held["why"]
+
+
+def test_a_held_pad_number_on_several_nets_is_refused(rev: Path) -> None:
+    _item_on(rev, "segment", "aaaaaaaa-0928-4000-8000-000000000008", ("F.Cu",))
+    with pytest.raises(si._Blocked, match="on several"):
+        _judge(rev, extra_pads={("R1", "2"): {"GND", "+3V3"}})
+
+
+def test_a_held_pad_of_a_swapped_footprint_is_refused(rev: Path, monkeypatch) -> None:
+    _item_on(rev, "segment", "aaaaaaaa-0928-4000-8000-000000000008", ("F.Cu",))
+    monkeypatch.setattr(si, "_swapped_copy", lambda root, swaps: root)
+    with pytest.raises(si._Blocked, match="while its footprint is swapped"):
+        _judge(rev, swaps=[{"reference": "R1"}])
+
+
+def test_the_written_net_check_refuses_a_renet_that_left_copper_on_the_pad(rev: Path, tmp_path: Path, monkeypatch) -> None:
+    _segment(rev, "R1", "2", "GND", "aaaaaaaa-0928-4000-8000-000000000002")
+    monkeypatch.setattr(si, "_held_pads", lambda *a: [])
+    moves = {("R1", "2"): "/TEMP"}
+    proposal = si.propose_schematic_import(rev, output_dir=tmp_path / "out2", netlist_exporter=_moved(moves))
+    result = si.confirm_schematic_import(rev, proposal["revision_token"], netlist_exporter=_moved(moves))
+    assert result["status"] != "imported" and "a pad left takes another net" in result["reason"], result
+    assert not (tmp_path / "out2").exists()
+
+
+def test_a_pad_that_gets_the_name_of_a_renamed_net_is_refused(rev: Path, tmp_path: Path) -> None:
+    _segment(rev, "D2", "2", "/LED_A", "aaaaaaaa-0928-4000-8000-000000000007")
+    _segment(rev, "D2", "1", "GND", "aaaaaaaa-0928-4000-8000-000000000010")
+    result = si.propose_schematic_import(rev, output_dir=tmp_path / "out2", netlist_exporter=_moved(
+        {("D2", "2"): "/NEW", ("R3", "2"): "/NEW", ("R1", "2"): "/LED_A"}))
+    assert result["status"] == "blocked" and "a pad of GND gets the name /LED_A" in result["reason"], result
+
+
+def test_a_rename_that_takes_its_copper_asks_for_no_refill(rev: Path, tmp_path: Path) -> None:
+    _gnd_pour(rev)
+    moves = {("J2", "2"): "/UPDI_NEW", ("U1", "19"): "/UPDI_NEW"}
+    _segment(rev, "J2", "2", "/UPDI", "aaaaaaaa-0928-4000-8000-000000000011")
+    proposal = si.propose_schematic_import(rev, output_dir=tmp_path / "out2", netlist_exporter=_moved(moves))
+    assert proposal["status"] == "proposed" and "zones_to_refill" not in proposal, proposal
+
+
+def test_a_changed_project_file_of_a_named_schematic_is_refused(rev: Path, tmp_path: Path) -> None:
+    sch = _elsewhere(rev, tmp_path)
+    proposal = si.propose_schematic_import(rev, sch, output_dir=tmp_path / "out2")
+    faults.rewrite_bytes(sch.with_suffix(".kicad_pro"), lambda old: old + b"\n")
+    result = si.confirm_schematic_import(rev, proposal["revision_token"])
+    assert result["status"] == "error" and f"{NAME}.kicad_pro" in result["reason"], result
+
+
+def test_every_sheet_of_the_tree_is_bound_to_the_token(tmp_path: Path, monkeypatch) -> None:
+    copy_fixture(Path(__file__).parent / "fixtures" / "multi_sheet_unit", tmp_path / "multi")
+    (pcb,) = (tmp_path / "multi").glob("*.kicad_pcb")
+    bound: list = []
+    issue = si._PENDING.issue
+    monkeypatch.setattr(si._PENDING, "issue", lambda src, payload, extra_files: (
+        bound.extend(extra_files), issue(src, payload, extra_files=extra_files))[1])
+    proposal = si.propose_schematic_import(pcb, output_dir=tmp_path / "out")
+    assert proposal["status"] == "proposed", proposal
+    sheets = {p.resolve() for p in (tmp_path / "multi").rglob("*.kicad_sch")}
+    assert len(sheets) > 1 and sheets <= {Path(p).resolve() for p in bound}
