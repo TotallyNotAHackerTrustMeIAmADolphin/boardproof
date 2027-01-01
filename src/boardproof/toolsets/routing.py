@@ -343,7 +343,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import programs, board_frame, board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, decoupling_copper, copper_width_compare, dangling_copper as _dangling_copper, drc_limits, guided_route as _guided_route, jog_straightening as _jog_straightening, kept_nets, kicad_cli, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, pin_tracks, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
+from boardproof import programs, board_frame, board_routing_view, board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, decoupling_copper, copper_width_compare, dangling_copper as _dangling_copper, drc_limits, guided_route as _guided_route, jog_straightening as _jog_straightening, kept_nets, kicad_cli, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, pin_tracks, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
 from boardproof.routers import kicad_routing_tools as krt_backend
 from boardproof.toolsets import verification
 
@@ -2906,10 +2906,39 @@ def _trace_report(board: Any, before: set[int], specs: list[dict], skipped: list
     }
 
 
+def _picture_dir(output_dir: str | None) -> str:
+    return output_dir or str(Path(tempfile.gettempdir()) / "boardproof-pictures")
+
+
+def _picture_call(pcb_path: str, nodes: list, output_dir: str | None) -> dict:
+    """The ``render_board_routing`` call that draws the area of the new tracks, its arguments filled in."""
+    return {"tool": "render_board_routing", "toolset": "diagnostics",
+            "arguments": {"pcb_path": pcb_path, "output_dir": _picture_dir(output_dir),
+                          "regions": [board_routing_view.changed_area(nodes)], "plan": True}}
+
+
+def _planned_answer(path: Path, root: Any, nodes: list, origin: Any, output_dir: str | None, report: dict, copper: dict,
+                    frame: dict) -> dict:
+    """``add_traces(dry_run=True)``: what the write would measure, and a picture with the tracks drawn in."""
+    status = decoupling_copper.INCOMPLETE if copper and decoupling_copper.damaged(copper) else "complete"
+    answer = {"status": status, "dry_run": True, "added": 0, "would_add": len(nodes), "errors": [], **report, **copper, **frame}
+    if not nodes:
+        return answer
+    try:
+        answer["picture"] = board_routing_view.planned_picture(path, root, nodes, origin, _picture_dir(output_dir))
+        problem = "items of the board could not be read and are missing in it" if answer["picture"]["not_read"] else None
+    except Exception as exc:  # noqa: BLE001 - no picture is never a complete look
+        problem = f"it could not be drawn: {type(exc).__name__}: {exc}"
+    if problem:
+        answer |= {"status": decoupling_copper.INCOMPLETE, "picture_problem": problem}
+    return answer
+
+
 def build(mcp: MCPServer) -> list[str]:
     """Register the routing toolset. See toolsets/registry.py for the contract."""
 
-    def add_traces(pcb_path: str, specs: list[dict], check_copper: bool = True, detail: bool = False) -> dict:
+    def add_traces(pcb_path: str, specs: list[dict], check_copper: bool = True, detail: bool = False,
+                   dry_run: bool = False, output_dir: str | None = None) -> dict:
         """Add multiple traces to a PCB in one call -- batch tool, never
         loop this one segment at a time.
 
@@ -2942,8 +2971,13 @@ def build(mcp: MCPServer) -> list[str]:
         The answer lists tracks (count per width_mm and layer), duplicates_partly_skipped (pad-to-pad
         specs of which some segments were already on the board and only the others written), defaults_used (which default was
         taken, by how many specs and which), without_net (tracks written without a net) and
-        duplicates_skipped (specs that are already on the board, not written again); look names the
-        tool that draws the tracks.
+        duplicates_skipped (specs that are already on the board, not written again); picture_call is
+        the render_board_routing call (toolset diagnostics) that draws the area of the new tracks with
+        1 mm round it, its arguments filled in.
+
+        dry_run=true writes nothing: the same answer with would_add, the copper_hits of the planned
+        tracks and picture (a PNG in output_dir, else in the temporary folder) of their area with the
+        tracks outlined, pad names and the board-local grid. The KiCad net check of a write does not run.
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
@@ -2978,6 +3012,10 @@ def build(mcp: MCPServer) -> list[str]:
             return _invalid_traces(reason)
         if not isinstance(check_copper, bool):
             return _invalid_traces(f"check_copper must be true or false, got {check_copper!r}")
+        if not isinstance(dry_run, bool):
+            return _invalid_traces(f"dry_run must be true or false, got {dry_run!r}")
+        if output_dir is not None and not (isinstance(output_dir, str) and output_dir):
+            return _invalid_traces(f"output_dir must be a non-empty text, got {output_dir!r}")
         segments, pin_rows, faults = list(enumerate(specs)), [], []
         if any(map(pin_tracks.is_pin_spec, specs)):
             try:
@@ -3027,6 +3065,13 @@ def build(mcp: MCPServer) -> list[str]:
         copper: dict = {}
         if added:
             _round_new_copper_to_nm(board, before)
+        new = [c for c in board._sexp.children if id(c) not in before and not c.is_atom and c.name == "segment"]
+        if dry_run:
+            if added:
+                copper = decoupling_copper.of_change(path, unchanged, board._sexp, set(), check=check_copper, detail=detail)
+            origin = tuple(placement._outline_frame(board._sexp)[0]["origin_mm"])
+            return _planned_answer(path, board._sexp, new, origin, output_dir, report, copper, frame)
+        if added:
             try:
                 write_layer.save_pcb(board, path)
             except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
@@ -3043,11 +3088,12 @@ def build(mcp: MCPServer) -> list[str]:
             check = net_propagation.check_written(path, written)
             if not check["ok"]:
                 return _incomplete(check["reason"], added=added, errors=errors,
-                                   net_differences=check["net_differences"], **report, **copper, **frame, look=_track_edit.LOOK_NOTE)
+                                   net_differences=check["net_differences"], **report, **copper, **frame, look=_track_edit.LOOK_NOTE,
+                                   picture_call=_picture_call(pcb_path, new, output_dir))
 
         status = decoupling_copper.INCOMPLETE if copper and decoupling_copper.damaged(copper) else "complete"
         return {"status": status, "added": added, "errors": errors, **report, **copper, **frame,
-                **({"look": _track_edit.LOOK_NOTE} if added else {})}
+                **({"look": _track_edit.LOOK_NOTE, "picture_call": _picture_call(pcb_path, new, output_dir)} if added else {})}
 
     def propose_route_with_freerouting(pcb_path: str, max_passes: int = 10, timeout_seconds: int = 300,
                                        java_path: str | None = None) -> dict:
@@ -3628,6 +3674,10 @@ def build(mcp: MCPServer) -> list[str]:
             + _PIN_TRACKS_RULE +
             "The new tracks are measured against other nets' copper: copper_hits (per new track, one record per pair of items: short, clearance_fault or not_judged), copper_counts, zone_refill, "
             "copper_check and copper_summary; status is incomplete when they name something or the copper was not fully checked. "
+            "dry_run=true writes nothing and looks first: the same answer with would_add, and picture (a PNG in output_dir, else in the "
+            "temporary folder) of the area with the planned tracks outlined, pad names and the board-local grid; the KiCad net check of a "
+            "write does not run then. After a write, picture_call is the render_board_routing call (load_toolset diagnostics) that draws "
+            "the area of the new tracks with 1 mm round it, its arguments filled in. "
             "Not checked: board edge clearance, keepouts, hole-to-hole, net ties, copper graphics, connectivity of the board. "
             "check_copper=false skips this measurement (status incomplete: nothing was checked). At most 50 rows are listed; detail=true lists every one. "
             "Only a verify_board PASS may be reported as routed or done. "

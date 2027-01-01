@@ -101,7 +101,8 @@ class _Plan:
     """What ``plan`` adds: the board-local origin of ``add_traces`` and the open links as KiCad reports them (page mm)."""
 
     origin: Point
-    links: list[tuple[Point, Point]]
+    links: list[tuple[Point, Point]] | None  # None: not asked for
+    planned: list[_Track] = dataclasses.field(default_factory=list)  # tracks of a dry run, outlined
 
 
 @dataclasses.dataclass
@@ -672,7 +673,9 @@ def _picture(board: _Board, box: Box, shown: list[str], dpi: int, net_names: boo
     unlabelled: list[str] = []
     pin_glyphs: list[str] = []
     if plan:
-        for a, b in plan.links:
+        for t in plan.planned:
+            canvas.fill([("line", t.points, t.width)], _INK, 0.0, edge=_INK, least=1.5)
+        for a, b in plan.links or ():
             canvas.fill([("line", [a, b], 0.0)], _OPEN, least=0.75)
         _grid_figures(canvas, plan.origin, lines, taken)
         unlabelled, pin_glyphs = _pin_names(canvas, copper, on, taken)
@@ -683,7 +686,9 @@ def _picture(board: _Board, box: Box, shown: list[str], dpi: int, net_names: boo
     zones, graphics = sum(1 for z in board.zones if z & on), sum(1 for _, g in board.graphics if g & on)
     legend: list[tuple[str, Colour | None]] = [*((name, colours[name]) for name in shown), ("dot: track end", None)]
     if plan:
-        legend += [(f"grid: board-local mm, every {_grid_step(canvas.scale)} mm", None), ("open connection", _OPEN)]
+        legend.append((f"grid: board-local mm, every {_grid_step(canvas.scale)} mm", None))
+        legend += [("open connection", _OPEN)] if plan.links is not None else []
+        legend += [("black outline: planned track", None)] if plan.planned else []
     if board.not_read:
         legend.append((f"{len(board.not_read)} item(s) could not be read", None))
     data = io.BytesIO()
@@ -697,6 +702,32 @@ def _picture(board: _Board, box: Box, shown: list[str], dpi: int, net_names: boo
         info["region_local_mm"] = [round(v - plan.origin[i % 2], 6) for i, v in enumerate(box)]
         info |= output_detail.listing("pads_without_label", unlabelled, detail)
     return data.getvalue(), info
+
+
+def changed_area(nodes: list[Any]) -> list[float]:
+    """``[x1, y1, x2, y2]`` (page mm) of the copper of these track segments with ``_MARGIN_MM`` round it."""
+    shapes = [("line", [_point(node, "start"), _point(node, "end")], _length(node, "width")) for node in nodes]
+    x0, y0, x1, y1 = _box_of(shapes)
+    return [round(x0 - _MARGIN_MM, 4), round(y0 - _MARGIN_MM, 4), round(x1 + _MARGIN_MM, 4), round(y1 + _MARGIN_MM, 4)]
+
+
+def planned_picture(path: Path, root: Any, nodes: list[Any], origin: Point, output_dir: str) -> dict[str, Any]:
+    """The plan picture of the area of ``nodes``, track segments that stand in ``root`` and not in the file, outlined.
+    Raises where it cannot be drawn or written. Items of the board that could not be read are in ``not_read``."""
+    board = read_board(root)
+    table = rg.net_table(root)
+    box = tuple(changed_area(nodes))
+    dpi = _auto_dpi(box)  # type: ignore[arg-type]
+    if (box[2] - box[0]) * (box[3] - box[1]) * (dpi / 25.4) ** 2 > MAX_PIXELS:
+        raise ValueError("the area of the planned tracks is too large for one picture")
+    plan = _Plan(origin, None, [_track(node, table, board.layers) for node in nodes])
+    data, info = _picture(board, box, board.layers, dpi, False, {name: _colour(name) for name in board.layers}, False, plan)  # type: ignore[arg-type]
+    out = Path(output_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    target = out / f"{path.stem}-planned-{'-'.join(f'{v}' for v in box)}.png"
+    target.write_bytes(data)
+    return {"png": str(target), "region_mm": info["region_mm"], "region_local_mm": info["region_local_mm"],
+            "pads_without_label": info["pads_without_label"], "not_read": board.not_read}
 
 
 def _file_name(stem: str, box: Box, shown: Iterable[str], every: bool, net_names: bool, dpi: int, plan: bool = False) -> str:

@@ -218,3 +218,35 @@ def test_a_drc_that_says_nothing_readable_makes_the_plan_incomplete(tools, pcb, 
 def test_a_board_without_a_known_frame_gets_no_plan(tools, pcb, tmp_path, monkeypatch):
     monkeypatch.setattr(track_edit, "frame", lambda path: {"frame": "page", "origin_mm": None, "origin_problem": "why"})
     assert _plan(tools, pcb, tmp_path)["code"] == "frame_unknown"
+
+
+def test_a_dry_run_writes_nothing_and_shows_the_hits_and_the_planned_tracks(tools, pcb, tmp_path):
+    before = pcb.read_bytes()
+    crossing = [{"from": "U4.1", "to": "R1.1"}, {"from": [18.5, 14], "to": [21, 14], "net": "N6", "width_mm": 0.127}]
+    result = tools["add_traces"](str(pcb), crossing, dry_run=True, output_dir=str(tmp_path / "png"))
+    assert pcb.read_bytes() == before
+    assert (result["status"], result["dry_run"], result["added"], result["would_add"]) == ("incomplete", True, 0, 3), result
+    assert result["copper_counts"]["shorts"] == 1 and result["picture"]["not_read"] == [] and "picture_problem" not in result
+    x0, y0, x1, y1 = result["picture"]["region_local_mm"]
+    scale = max(300, min(2400, int(2000 * 25.4 / max(x1 - x0, y1 - y0)))) / 25.4
+    with Image.open(result["picture"]["png"]) as png:
+        column = [png.convert("RGB").getpixel((int((20.5 - x0) * scale), int((14 - y0) * scale) + d)) for d in range(-9, 10)]
+    assert (20, 20, 20) in column  # the outline of the planned track
+    written = tools["add_traces"](str(pcb), crossing)
+    assert written["copper_counts"] == result["copper_counts"] and "dry_run" not in written
+
+
+def test_a_dry_run_without_a_picture_is_not_complete(tools, pcb, tmp_path):
+    (tmp_path / "file").write_text("x", encoding="utf-8")
+    result = tools["add_traces"](str(pcb), FAN[:1], dry_run=True, output_dir=str(tmp_path / "file"))
+    assert result["status"] == "incomplete" and "could not be drawn" in result["picture_problem"], result
+
+
+def test_the_answer_of_a_write_holds_the_call_that_draws_the_changed_area(tools, pcb, tmp_path):
+    call = tools["add_traces"](str(pcb), FAN[:1], output_dir=str(tmp_path / "png"))["picture_call"]
+    assert (call["tool"], call["toolset"]) == ("render_board_routing", "diagnostics")
+    # FAN[0] runs from (19, 12.5) to (18, 16), 0.127 mm wide; 1 mm round it
+    local = [round(v - ORIGIN[i % 2], 4) for i, v in enumerate(call["arguments"]["regions"][0])]
+    assert local == [16.9365, 11.4365, 20.0635, 17.0635]
+    drawn = tools[call["tool"]](**call["arguments"])
+    assert drawn["status"] == "ok" and drawn["images"][0]["region_mm"] == call["arguments"]["regions"][0]
