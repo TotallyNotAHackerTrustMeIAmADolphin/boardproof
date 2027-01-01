@@ -93,7 +93,7 @@ def test_points_steps_and_a_stated_bend(tools, pcb):
 @pytest.mark.parametrize("spec, words", [
     ({"from": "U4.9", "to": "R1.1"}, "there is no pad 'U4.9'"),
     ({"from": "U4.1", "to": "R2.1"}, "different nets: U4.1 on 'N1', R2.1 on 'N2'"),
-    ({"from": "U4.1", "to": "R1.1", "net": "N2"}, "is not the net of the pads"),
+    ({"from": "U4.1", "to": "R1.1", "net": "N2"}, "is not the net of the ends"),
     ({"from": "U4.1", "to": "R1.1", "layer": "B.Cu"}, "pad U4.1 has no proven copper on B.Cu"),
     ({"from": "U4.1", "to": "U4.1"}, "has no length"),
     ({"from": "U4.1", "to": "R1.1", "via": [{"dz": 1}]}, "via must be a list"),
@@ -296,3 +296,48 @@ def test_pictures_of_one_area_do_not_overwrite_each_other_and_the_default_folder
     assert Path(one).parent.name.startswith("boardproof-pictures-")
     if os.name != "nt":  # Windows reads every folder as 0o777
         assert Path(one).parent.stat().st_mode & 0o077 == 0
+
+
+def _run(a, b, net="N1", layer="F.Cu"):
+    return ["segment", ["start", ORIGIN[0] + a[0], ORIGIN[1] + a[1]], ["end", ORIGIN[0] + b[0], ORIGIN[1] + b[1]],
+            ["width", 0.127], ["layer", f"'{layer}"], ["net", f"'{net}"],
+            ["uuid", f"'00000000-0000-0000-0000-{int(a[1] * 1000):012d}"]]
+
+
+def test_a_track_of_the_net_is_an_end(tools, tmp_path):
+    pcb = _build(tmp_path / "b.kicad_pcb", _run((15, 14), (19.5, 14)))
+    before = len(kicad_cli.run_drc(pcb, refill_zones=False)["unconnected_items"])
+    result = tools["add_traces"](str(pcb), [{"from": {"net": "N1", "near": [19.0, 14.2]}, "to": "U4.1"}])
+    assert result["status"] == "complete", result
+    row = result["pin_tracks"][0]
+    assert (row["net"], row["width_mm"], row["points"]) == ("N1", 0.127, [[19.0, 14.0], [19.0, 12.5]])
+    # a tap into the middle of the run: KiCad counts the run and U4.1 as one piece of copper now
+    assert (before, len(kicad_cli.run_drc(pcb, refill_zones=False)["unconnected_items"])) == (7, 6)
+
+
+@pytest.mark.parametrize("end, runs, words", [
+    ({"net": "N1", "near": [19, 20]}, [((15, 14), (19.5, 14))], "no straight track of net 'N1' on F.Cu lies within 0.5 mm"),
+    ({"net": "N1", "near": [19, 14.2]}, [((15, 14), (19.5, 14)), ((15, 14.4), (19.5, 14.4))], "equally near"),
+    ({"net": "N2", "near": [19, 14]}, [((15, 14), (19.5, 14))], "different nets"),
+    ({"net": "N1", "close": [19, 14]}, [], "a place on a track"),
+])
+def test_a_track_end_that_is_not_one_place_refuses(tools, tmp_path, end, runs, words):
+    pcb = _build(tmp_path / "b.kicad_pcb", *[_run(a, b) for a, b in runs])
+    before = pcb.read_bytes()
+    result = tools["add_traces"](str(pcb), [{"from": end, "to": "U4.1"}])
+    assert result["code"] == "invalid_spec" and words in result["reason"] and pcb.read_bytes() == before, result
+
+
+def test_a_track_on_the_other_layer_is_no_end_and_an_arc_there_refuses(tools, tmp_path):
+    arc = ["arc", ["start", ORIGIN[0] + 10, ORIGIN[1] + 20], ["mid", ORIGIN[0] + 11, ORIGIN[1] + 21], ["end", ORIGIN[0] + 12, ORIGIN[1] + 20],
+           ["width", 0.127], ["layer", "'F.Cu"], ["net", "'N1"], ["uuid", "'00000000-0000-0000-0000-00000000000a"]]
+    pcb = _build(tmp_path / "b.kicad_pcb", _run((15, 14), (19.5, 14), layer="B.Cu"), arc)
+    assert "lies within" in tools["add_traces"](str(pcb), [{"from": {"net": "N1", "near": [19, 14]}, "to": "U4.1"}])["reason"]
+    assert "an arc of net 'N1'" in tools["add_traces"](str(pcb), [{"from": {"net": "N1", "near": [11, 21]}, "to": [13, 23]}])["reason"]
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_locked_says_when_a_part_of_a_spec_was_on_the_board_already(tools, pcb, tmp_path, dry_run):
+    assert tools["add_traces"](str(pcb), [{"from": [19.0, 12.5], "to": [19.0, 13.3], "net": "N1", "width_mm": 0.127}])["added"] == 1
+    result = tools["add_traces"](str(pcb), FAN[:1], locked=True, dry_run=dry_run, output_dir=str(tmp_path))
+    assert result["status"] == "incomplete" and "not locked" in result["reason"], result

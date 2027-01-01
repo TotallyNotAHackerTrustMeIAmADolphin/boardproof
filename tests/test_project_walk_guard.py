@@ -42,6 +42,7 @@ EXEMPT = {
     "sch_run_erc": "kicad-cli's ERC, which loads the further sheets",
     **dict.fromkeys(("compare_spice_netlist", "check_net_voltage_limits", "propose_rename_project", "confirm_rename_project"), _REFUSES),
     "check_schematic_style": "names the further sheets as not read (sheet_style._other_roots)",
+    "check_schematic_readability": "names the further sheets as not read (sheet_style._other_roots)",
     "list_assembly_variants": "answers incomplete and names the further sheets",
     "compare_sheet_pins": "compares the sheet symbols of the one sheet it is given",
     **dict.fromkeys(("create_sheets", "render_region"), _ONE_SHEET),

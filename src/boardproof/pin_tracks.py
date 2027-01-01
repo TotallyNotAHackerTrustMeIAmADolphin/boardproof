@@ -1,4 +1,4 @@
-"""``add_traces`` specs from pad to pad (issue 925): ``{"from": "U4.12", "to": "R5.1", "via": [...]}`` becomes straight
+"""``add_traces`` specs from pad to pad (issue 925), or to a place on a track of a net: ``{"from": "U4.12", "to": "R5.1", "via": [...]}`` becomes straight
 ``{start, end, width_mm, layer, net}`` segments in the board-local frame of ``add_traces``. Read-only.
 
 Nothing is guessed: a pad name that names no pad or more than one, a pad whose copper on the layer is not proven or
@@ -20,12 +20,19 @@ from boardproof.edge_loops import point_in_ring, point_segment_distance
 Point = tuple[float, float]
 _EPS = 2e-6  # mm: two coordinates this close are one (KiCad stores 1 nm)
 BENDS = ("straight_first", "diagonal_first", "direct")
+_REACH = 0.5  # mm: how far from "near" a track end is looked for
+_SAME = 0.01  # mm: two places of tracks that are this close to equally near are not told apart
 
 
 def _end(value: Any) -> str | None:
     if isinstance(value, str) and value:
         return None
-    return None if spec_check.point(value) is None else 'a pad name such as "U4.12" or a point [x, y]'
+    if isinstance(value, Mapping):
+        if set(value) == {"net", "near"} and spec_check.text(value["net"]) is None and spec_check.point(value["near"]) is None:
+            return None
+    elif spec_check.point(value) is None:
+        return None
+    return 'a pad name such as "U4.12", a point [x, y] or a place on a track {"net": "GND", "near": [x, y]}'
 
 
 def _waypoint(value: Any) -> bool:
@@ -64,7 +71,7 @@ class _Board:
         rows = raw_geometry.board_copper_layers(root)
         if not rows:
             raise _Refused("the board has no copper rows in its (layers ...) table")
-        self.src, self.origin, self.rows = src, origin, rows
+        self.src, self.origin, self.rows, self.root = src, origin, rows, root
         self.layers = [name for name, _ in rows]
         self.table = raw_geometry.net_table(root)
         self.pads: dict[str, list[tuple[Any, Any, str]]] = {}
@@ -92,6 +99,45 @@ class _Board:
             places = ", ".join(str(list(self.local(pad.at_mm))) for pad, _ in x_y[:6])
             raise _Refused(f"{name!r} names {len(found)} pads (at {places}): give the point instead of the name")
         return x_y[0]
+
+    def on_track(self, net: str, layer: str, near: Point) -> Point:
+        """The one point of the centre line of a straight track of ``net`` on ``layer`` that is nearest to ``near``
+        (board-local), among the tracks the board has before this call."""
+        at = (near[0] + self.origin[0], near[1] + self.origin[1])
+        what = f"net {net!r} on {layer}"
+        found: list[tuple[float, Point]] = []
+        for node in (c for c in self.root.children if not c.is_atom and c.name in ("segment", "arc")):
+            if raw_geometry.net_name(node, self.table) != net:
+                continue
+            on = raw_geometry.child(node, "layer")
+            if on is None or not on.values:
+                raise _Refused(f"a track of {what} names no layer that is read: give a point")
+            if str(on.values[0]) != layer:
+                continue
+            ends = []
+            for key in ("start", "end") if node.name == "segment" else ("start", "mid", "end"):
+                point = raw_geometry.child(node, key)
+                if point is None or len(point.values) < 2:
+                    raise _Refused(f"a track of {what} has no readable ({key} x y): give a point")
+                ends.append((raw_geometry.num(point.values[0], key), raw_geometry.num(point.values[1], key)))
+            if node.name == "arc":
+                line = copper_path_check.arc_points(*ends, 0.001)
+                if any(point_segment_distance(at, a, b) <= _REACH for a, b in zip(line, line[1:], strict=False)):
+                    raise _Refused(f"an arc of {what} lies within {_REACH} mm of {list(near)}: only straight tracks are read, give a point")
+                continue
+            (ax, ay), (bx, by) = ends
+            dx, dy = bx - ax, by - ay
+            share = 0.0 if not (dx or dy) else min(1.0, max(0.0, ((at[0] - ax) * dx + (at[1] - ay) * dy) / (dx * dx + dy * dy)))
+            point = (ax + share * dx, ay + share * dy)
+            found.append((math.dist(at, point), point))
+        best = min(found, default=(math.inf, at))
+        if best[0] > _REACH:
+            raise _Refused(f"no straight track of {what} lies within {_REACH} mm of {list(near)}")
+        others = [point for distance, point in found if distance <= best[0] + _SAME and math.dist(point, best[1]) > _SAME]
+        if others:
+            places = ", ".join(str(list(self.local(point))) for point in (best[1], *others[:3]))
+            raise _Refused(f"tracks of {what} are equally near to {list(near)}, at {places}: give a near closer to one")
+        return self.local(best[1])
 
     def width(self, net: str) -> tuple[float, str]:
         """The track width of the net's class and that class's name."""
@@ -148,14 +194,16 @@ def _legs(a: Point, b: Point, bend: str) -> list[Point]:
 def _one(board: _Board, spec: Mapping) -> tuple[list[dict], dict]:
     names = {key: spec[key] for key in ("from", "to") if isinstance(spec[key], str)}
     pads = {key: board.pad(name) for key, name in names.items()}
+    taps = {key: spec[key] for key in ("from", "to") if isinstance(spec[key], Mapping)}
     nets = {names[key]: net for key, (_, net) in pads.items()}
+    nets |= {f"the track end of {key!r}": tap["net"] for key, tap in taps.items()}
     if len(set(nets.values())) > 1:
-        raise _Refused("the pads are on different nets: " + ", ".join(f"{name} on {net or '(none)'!r}" for name, net in nets.items()))
+        raise _Refused("the ends are on different nets: " + ", ".join(f"{name} on {net or '(none)'!r}" for name, net in nets.items()))
     net = next(iter(nets.values()), spec.get("net") or "")
     if nets and not net:
         raise _Refused(f"pad {' and '.join(nets)} is on no net")
     if nets and spec.get("net") not in (None, net):
-        raise _Refused(f"net {spec['net']!r} is not the net of the pads, {net!r}")
+        raise _Refused(f"net {spec['net']!r} is not the net of the ends, {net!r}")
 
     layer, layer_from = spec.get("layer"), "spec"
     if layer is None:
@@ -186,7 +234,9 @@ def _one(board: _Board, spec: Mapping) -> tuple[list[dict], dict]:
         width, name = board.width(net)
         width_from = f"net class {name}"
 
-    ends = {key: board.local(pads[key][0].at_mm) if key in pads else (float(spec[key][0]), float(spec[key][1])) for key in ("from", "to")}
+    ends = {key: board.local(pads[key][0].at_mm) if key in pads
+            else board.on_track(net, layer, (float(taps[key]["near"][0]), float(taps[key]["near"][1]))) if key in taps
+            else (float(spec[key][0]), float(spec[key][1])) for key in ("from", "to")}
     stops = [ends["from"]]
     for waypoint in spec.get("via") or []:
         last = stops[-1]

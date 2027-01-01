@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from boardproof import changed_copper, checkpoint, drc_compare, edge_loops, kicad_cli, raw_geometry, write_layer
+from boardproof import changed_copper, checkpoint, drc_compare, edge_loops, kicad_cli, net_propagation, raw_geometry, write_layer
 from boardproof.dangling_copper import net_of_uuids
 from boardproof.report_nets import BoardNets
 
@@ -756,7 +756,7 @@ def _corner_inside(one: Any, two: Any) -> bool:
 def open_links(report: dict, pcb: Path, root: Any, refill: bool = False) -> dict[str, NetGroups]:
     """The groups of every net with an unconnected pair in one raw kicad-cli report of ``pcb`` (parsed: ``root``). ``refill``: the run
     refilled the zones in memory. A pair with no single known net refuses (``pairs_per_net``)."""
-    pairs = pairs_per_net(report, net_of_uuids(root, raw_geometry.net_table(root)), Path(pcb).name)
+    pairs = pairs_per_net(report, net_of_uuids(root, raw_geometry.net_table(root)), Path(pcb).name, root=root)
     return groups_of(root, {net: len(p) for net, p in pairs.items()}, refill=pcb if refill else None)
 
 
@@ -810,10 +810,10 @@ def links_per_net(report: dict, root: Any, known: dict[str, str], name: str) -> 
     return dict(counts)
 
 
-def pairs_per_net(report: dict, nets: dict[str, str], name: str) -> dict[str, list[str]]:
+def pairs_per_net(report: dict, nets: dict[str, str], name: str, root: Any = None) -> dict[str, list[str]]:
     """Every unconnected pair of the report, grouped by net. KiCad names any item of an island in a pair, so the pairs are only counted
     (islands minus 1); whether one opened is told by ``opened``. An unreadable list, one at KiCad's limit or a pair with
-    no single known net refuses."""
+    no single known net refuses; with ``root`` the refusal names the copper that meets copper of another net there."""
     refuse_ignored(report, name)
     entries = report.get("unconnected_items")
     if not isinstance(entries, list) or not all(isinstance(e, dict) and isinstance(e.get("items"), list) for e in entries):
@@ -826,7 +826,8 @@ def pairs_per_net(report: dict, nets: dict[str, str], name: str) -> dict[str, li
         ids = [str(i.get("uuid") or i.get("pos")) for i in entry["items"] if isinstance(i, dict)]
         named = sorted({nets[u] for u in ids if u in nets})
         if len(named) != 1:
-            raise checkpoint.NotVerified("CRITICAL: an unconnected pair has no single known net; refused",
+            why = "" if root is None else f" ({net_propagation.stands_against(root, ids)})"
+            raise checkpoint.NotVerified(f"CRITICAL: an unconnected pair has no single known net{why}; refused",
                                          [checkpoint.mismatch(name, "unconnected pair net", "one known net", " / ".join(ids) or repr(entry))])
         out.setdefault(named[0], []).append(" / ".join(sorted(ids)))
     return out
