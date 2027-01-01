@@ -81,6 +81,7 @@ EXAMPLES: dict[str, list[dict[str, Any]]] = {
     "propose_connector_pin_labels": [{"pcb_path": PCB, "pin_map": [{"reference": "J1", "pin": "1", "label": "A", "net": "GND", "through": "R1"}]}],
     "propose_board_title_block": [
         {"pcb_path": PCB, "fields": {"title": "T", "date": "d", "rev": "1", "company": "c", "comments": {"1": "x"}}}],
+    "lock_copper": [{"pcb_path": PCB, "areas": [{"x_min": 0, "y_min": 0, "x_max": 1, "y_max": 1}]}],
     "propose_track_window_clear": [{"pcb_path": PCB, "windows": [{"net": "GND", "layer": "F.Cu", **PAGE, "expected": 1}]}],
     "propose_track_end_moves": [{"pcb_path": PCB, "moves": [{"net": "GND", "layer": "F.Cu", "from": [1, 1], "to": [2, 2], "follow": False, "expected": 1}]}],
     "propose_track_width_edits": [{"pcb_path": PCB, "edits": [{"width_mm": 0.5, "uuids": ["x"], "below_class_width": True}, {"width_mm": 0.5, "net": "GND", "layer": "F.Cu", "x_min": 0,
