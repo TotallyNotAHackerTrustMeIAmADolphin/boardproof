@@ -107,8 +107,8 @@ def _by_severity(path: str, why: str = "may_be_overridden_by") -> Findings:
     return Findings(path, lambda f: f.get("type"), lambda f: f.get("severity"), _PLACEMENT_FINDING, why)
 
 
-def _fixed(path: str, kind: str, severity: str, file_only: str, why: str = "") -> Findings:
-    return Findings(path, lambda f: kind, lambda f: severity, file_only, why)
+def _fixed(path: str, kind: str, severity: str, file_only: str) -> Findings:
+    return Findings(path, lambda f: kind, lambda f: severity, file_only)
 
 
 def _by_status(path: str, key: str, severities: dict[str, str], file_only: str, why: str) -> Findings:

@@ -33,7 +33,6 @@ gate = base.gate
 hostile_git = base.hostile_git
 ROOT = Path(__file__).resolve().parents[1]
 WORKERS = 4
-SELECTED = 400  # tests that pytest_output selects by default (passed=400)
 
 
 @pytest.fixture

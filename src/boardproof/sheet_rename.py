@@ -601,14 +601,6 @@ def _same(stored: str, text: str) -> bool:
     return stored.replace("{slash}", "/") == text
 
 
-def _wildcard(pattern: str, net: str) -> bool | None:
-    """KiCad's net-class match, owned by board_rules (wildcard or anchored regex, measured against KiCad).
-    None for a pattern outside board_rules' allowlist: Python's re cannot stand in for wxRegEx there."""
-    if board_rules._pattern_syntax_problem(pattern) is not None:
-        return None
-    return board_rules._pattern_matches(pattern, net)
-
-
 def _find_targets(session: Session, names: dict[str, str], prefix: str, text: str, *, count_only: bool = False) -> list[_Target]:
     """The places that carry the name ``text`` at scope ``prefix`` ('' = global). With ``count_only`` the
     scope's files are not checked for reuse and the sheet pins are left out (the existence probe of a new name)."""

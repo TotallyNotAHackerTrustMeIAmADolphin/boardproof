@@ -747,10 +747,10 @@ def _stage(
 # --- plan -------------------------------------------------------------------------
 
 
-def _placed_symbols(root_sheet: Path, project: str | None = None) -> list[dict]:
+def _placed_symbols(root_sheet: Path) -> list[dict]:
     """Every placed (non-power) symbol unit of the sheet hierarchy: ``_schematic_records``
     without the power symbols (``#``)."""
-    return [r for r in _schematic_records(walk_sheet_tree(root_sheet), project) if not r["reference"].startswith("#")]
+    return [r for r in _schematic_records(walk_sheet_tree(root_sheet), None) if not r["reference"].startswith("#")]
 
 
 def _schematic_records(tree: Any, project: str | None = None, *, placed: list[dict[str, str]] | None = None) -> list[dict]:
@@ -882,7 +882,7 @@ def _stale_only_entries(records: list[dict]) -> list[str]:
 
 
 def _netlist_mismatches(
-    tree: Any, records: list[dict], raw: list[dict], nodes: set[tuple[str, str]], several_tops: bool = False
+    records: list[dict], raw: list[dict], nodes: set[tuple[str, str]], several_tops: bool = False
 ) -> list[str]:
     """Each placed on-board symbol whose reference is not the one kicad-cli's netlist gives the
     component that lists its uuid (build ticket 68, fix round 2). The netlist gives a component
@@ -1058,7 +1058,7 @@ def _check_schematic(
     if project.read and (shared := _shared_paths(raw)):
         raise _Blocked("two parts would get the same footprint path (the link to the symbol), so KiCad could not tell them "
                        "apart: " + "; ".join(shared))
-    mismatches = _netlist_mismatches(tree, records, raw, nodes, several_tops=bool(project.read))
+    mismatches = _netlist_mismatches(records, raw, nodes, several_tops=bool(project.read))
     if mismatches:
         raise _Blocked("the sheets and kicad-cli's netlist name a symbol differently: " + "; ".join(mismatches))
     return tree
@@ -1696,13 +1696,9 @@ def _stale_net_evidence(
 
 
 def _check_net_reconciliation(
-    root: Any,
-    nets: dict[str, list[str]],
     pin_net: dict[tuple[str, str], str],
     pads: dict[tuple[str, str], set[str]],
     present: set[str],
-    components: dict[str, Any],
-    renetted: list[dict],
     blocked_stale: dict[str, list[str]],
 ) -> None:
     """Raise ``_Blocked`` for a stale net this version cannot remove (renamed copper: ``_net_map``).
@@ -1869,7 +1865,7 @@ def _plan_board(
     net_map, leaving, not_linked = _net_map(pcb_path, pads, pin_net, present, renetted, set(nets),
                                             {c["uuid"] for c in conflicting}, {w["reference"] for w in swaps})
     removable, blocked_stale = _stale_net_evidence(pcb_path, stale, leaving) if stale else ({}, {})
-    _check_net_reconciliation(root, nets, pin_net, pads, present, components, renetted, blocked_stale)
+    _check_net_reconciliation(pin_net, pads, present, blocked_stale)
     hashed: dict[str, Any] = {"swaps": [(w["reference"], w["schematic"], w["file_sha256"]) for w in swaps]} if replace_footprints else {}
     if align != "origin":  # no new key for the default: the plan hash stays as before
         hashed["align"] = align
@@ -2744,7 +2740,6 @@ def _build_revision(
     sch: Path,
     entry: dict,
     out_dir: Path,
-    footprint_dirs: Sequence[str | Path] | None,
     netlist_exporter: NetlistExporter | None,
 ) -> dict:
     """Build, verify and move the revision into ``out_dir`` (the checkpoint helper's temporary
@@ -2752,7 +2747,7 @@ def _build_revision(
     return checkpoint.build_revision(
         out_dir,
         source_pcb=src,
-        write=lambda tmp: _build_inner(src, sch, entry, tmp, footprint_dirs, netlist_exporter),
+        write=lambda tmp: _build_inner(src, sch, entry, tmp, netlist_exporter),
         verify=_verify_revision,
         success="built",
         before_verified="import failed before a revision was verified",
@@ -2765,7 +2760,6 @@ def _build_inner(
     sch: Path,
     entry: dict,
     tmp: Path,
-    footprint_dirs: Sequence[str | Path] | None,
     netlist_exporter: NetlistExporter | None,
 ) -> dict:
     """The write step: copy the project into ``tmp``, re-plan against the copy, add the
@@ -2779,7 +2773,7 @@ def _build_inner(
     # Plan against the copy so netlist, library files and board are one consistent snapshot.
     plan = _plan(
         tmp_pcb, tmp_sch, entry["staging_origin"], entry["columns"], entry["spacing"],
-        footprint_dirs, netlist_exporter,
+        None, netlist_exporter,
         **{k: entry[k] for k in ("replace_footprints", "replace_locked", "remove_conflicting_copper", "align") if k in entry},
     )
     if plan["unresolved"]:
@@ -3792,7 +3786,6 @@ def confirm_schematic_import(
     pcb_path: str | Path,
     revision_token: str,
     *,
-    footprint_dirs: Sequence[str | Path] | None = None,
     netlist_exporter: NetlistExporter | None = None,
     detail: bool = False,
     time_limit_s: float | None = None,
@@ -3816,7 +3809,7 @@ def confirm_schematic_import(
     if problem:
         return {"status": "error", "reason": problem}
 
-    built = _build_revision(src, sch, {**entry, "time_limit_s": limit}, out_dir, footprint_dirs, netlist_exporter)
+    built = _build_revision(src, sch, {**entry, "time_limit_s": limit}, out_dir, netlist_exporter)
     if built["status"] != "built":
         if built.get("stale"):  # the proposal can no longer match: spend it, re-propose
             _PENDING.spend(revision_token)

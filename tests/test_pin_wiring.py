@@ -195,11 +195,6 @@ def test_mutation_without_the_connectivity_guard_the_join_is_written(tmp_path, t
     assert where[("R1", "2")] == where[("R2", "2")]
 
 
-def _blocked(tmp_path, tools):
-    """R1.2 (50.8, 54.61) and R2.1 (50.8, 71.12 - 3.81 = 67.31) are aligned; R3's pin 1 at (50.8, 62.23) sits between them."""
-    return _project(tmp_path, tools, [_r("R1", 50.8, 50.8), _r("R3", 50.8, 66.04, 0), _r("R2", 50.8, 71.12)])
-
-
 def test_a_pin_in_the_way_is_named_and_the_call_is_refused(tmp_path, tools):
     sch = _project(tmp_path, tools, [_r("R1", 50.8, 50.8), _r("R2", 50.8, 87.63), _r("R3", 50.8, 69.85)])
     # R1.2 at (50.8, 54.61) to R2.1 at (50.8, 83.82): R3 stands between with pins at 66.04 and 73.66 on the same line

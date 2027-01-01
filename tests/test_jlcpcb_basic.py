@@ -298,17 +298,6 @@ def test_annotate_leaves_parts_untouched_when_index_unavailable(tmp_path, monkey
     assert report["status"] == "unavailable"
 
 
-# --- tier ranking ----------------------------------------------------------
-
-
-def test_tier_rank_orders_basic_then_preferred_then_unknown_then_extended():
-    ranks = [jlc.tier_rank(t) for t in (jlc.TIER_BASIC, jlc.TIER_PREFERRED, None, jlc.TIER_EXTENDED)]
-    assert ranks == sorted(ranks)
-    assert len(set(ranks)) == 4
-    # Unknown must never outrank a confirmed fee-exempt part.
-    assert jlc.tier_rank(None) > jlc.tier_rank(jlc.TIER_PREFERRED)
-
-
 # --- local library / asset resolution --------------------------------------
 
 

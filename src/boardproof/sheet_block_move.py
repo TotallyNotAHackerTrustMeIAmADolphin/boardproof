@@ -375,7 +375,7 @@ def _by_names(items: list[_Item], references: list[str], uuids: list[str], eleme
     return block
 
 
-def _check_block(root: SExp, items: list[_Item], block: _Block, edge_wires: str, dx: float, dy: float) -> None:
+def _check_block(items: list[_Item], block: _Block, edge_wires: str, dx: float, dy: float) -> None:
     if not block.moved:
         raise _refuse("empty_block", "the selection holds no item to move")
     foreign = [i for i in block.moved.values() if i.kind not in _MOVABLE]
@@ -700,7 +700,7 @@ def _move(path: str, spec: dict[str, Any], *, dry_run: bool) -> dict[str, Any]:
         elements = _elements(root, items, {})
         contacts = _contacts(elements)
         block = _by_names(items, references, uuids, elements, contacts) if spec["region"] is None else _by_region(items, sheet_replicate._region(spec["region"]))
-        _check_block(root, items, block, mode, dx, dy)
+        _check_block(items, block, mode, dx, dy)
         by_id = {i.id: i for i in items}
         names = {e.id: str(by_id[e.id[0]]) + (f" pin at ({e.points[0][0]:g}, {e.points[0][1]:g})" if len(e.id) > 1 else "") for e in elements.values()}
 

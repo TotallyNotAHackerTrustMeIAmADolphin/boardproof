@@ -213,12 +213,3 @@ def _fns() -> dict:
     mcp = MCPServer("test")
     placement_toolset.build(mcp)
     return {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
-
-
-def _raw_xs(path: str) -> dict[str, float]:
-    root = write_layer.load(path)
-    out = {}
-    for fp in (c for c in root.children if not c.is_atom and c.name == "footprint"):
-        ref = next(p for p in fp.find_all("property") if p.get_string(0) == "Reference").get_string(1)
-        out[ref] = float(fp.find("at").values[0])
-    return out

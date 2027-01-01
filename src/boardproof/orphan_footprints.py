@@ -12,7 +12,7 @@ that cannot be read blocks that footprint, a reference shared by two footprints 
 Reused, not copied: the netlist load and schematic checks, the pad-net and copper readers of
 ``schematic_import``, ``placement_anchor.is_locked``, and the checkpoint helper
 (``checkpoint.Pending``, ``build_revision``, ``copy_project``). Test seam ``netlist_exporter`` is a
-keyword of the Python functions only; the tool layer must not expose it.
+keyword of the Python propose function only; the tool layer must not expose it.
 """
 
 from __future__ import annotations
@@ -238,13 +238,13 @@ def _snapshot(root: Any) -> tuple[list[str], list[str]]:
     return fp, rest
 
 
-def _write(src: Path, sch: Path, entry: dict, tmp: Path, netlist_exporter: Any) -> dict:
+def _write(src: Path, sch: Path, entry: dict, tmp: Path) -> dict:
     tmp_pcb = checkpoint.copy_project(
         src, tmp, outputs=(f"{src.parent.name}_orphans_removed",), skip_suffixes=(".kicad_net",), max_bytes=_MAX_COPY_BYTES
     )
     try:
         _own_schematic(src, entry["given"])  # on the files as they are now, links included
-        plan = _plan(tmp_pcb, tmp / sch.name, netlist_exporter)  # against the copy: one consistent snapshot
+        plan = _plan(tmp_pcb, tmp / sch.name, None)  # against the copy: one consistent snapshot
     except si._Blocked as exc:
         raise checkpoint.Failed("blocked", str(exc)) from exc
     if plan["removable"] != entry["removable"]:
@@ -297,7 +297,7 @@ def _verify(tmp: Path, state: dict) -> dict:
     return {"orphans_removed": state["gone"]}
 
 
-def confirm_orphan_footprint_removal(pcb_path: str | Path, revision_token: str, *, netlist_exporter: Any = None) -> dict:
+def confirm_orphan_footprint_removal(pcb_path: str | Path, revision_token: str) -> dict:
     """Apply a proposal onto a new revision, reload it and verify before it is moved into place."""
     src = Path(pcb_path)
     entry, refused = _PENDING.claim(revision_token, src, drift_reason=_DRIFT)
@@ -310,7 +310,7 @@ def confirm_orphan_footprint_removal(pcb_path: str | Path, revision_token: str, 
     built = checkpoint.build_revision(
         out_dir,
         source_pcb=src,
-        write=lambda tmp: _write(src, sch, entry, tmp, netlist_exporter),
+        write=lambda tmp: _write(src, sch, entry, tmp),
         verify=_verify,
         success="removed",
         before_verified="orphan removal failed before a revision was verified",

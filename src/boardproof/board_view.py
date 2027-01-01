@@ -198,7 +198,7 @@ class BoardView:
         return self._copper
 
 
-def _eager_text(text: str, name: str, start: int, end: int, kids: list[tuple[int, int]] | None) -> str:
+def _eager_text(text: str, start: int, end: int, kids: list[tuple[int, int]] | None) -> str:
     """The text of one eager block. A footprint keeps its head (the opening parenthesis, the name
     and the library id) and the children a reader of footprint facts uses, in order: ``FOOTPRINT_KEEP``
     and the ``Reference`` property (every other property is dropped only
@@ -245,7 +245,7 @@ def view_of_text(text: str) -> BoardView:
         kids = list(root.children)
         return BoardView(kids, [c for c in kids if c.name in COPPER], fast=False)
     _, blocks = split
-    eager = [_eager_text(text, name, s, e, kids) for name, s, e, kids in blocks if name in EAGER]
+    eager = [_eager_text(text, s, e, kids) for name, s, e, kids in blocks if name in EAGER]
     copper = [text[s:e] for name, s, e, _ in blocks if name in COPPER]
 
     def doc(parts: Iterable[str]) -> str:

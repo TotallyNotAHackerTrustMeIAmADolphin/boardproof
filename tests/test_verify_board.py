@@ -654,10 +654,6 @@ def _gate_with_schematic(tmp_path: Path, **sheet_kwargs) -> dict:
     return verify_board(board, parity="required", drc=_FakeDrc(_report()))
 
 
-def _annotation_reasons(result: dict) -> list[str]:
-    return [r for r in result.get("incomplete_reasons", []) if "annot" in r or "schematic" in r]
-
-
 def test_question_marks_only_in_lib_symbols_are_annotated(tmp_path: Path) -> None:
     result = _gate_with_schematic(tmp_path, placed=["R1", "#PWR01"], lib_refs=["R?", "U?"])
 

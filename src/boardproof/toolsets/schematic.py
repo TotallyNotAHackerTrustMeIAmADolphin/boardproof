@@ -246,7 +246,7 @@ def _merged_parts(records: list[dict]) -> set[str]:
             if len({r["lib_id"] for r in group}) > 1 or len({r["unit"] for r in group}) < len(group)}
 
 
-def _annotate_uses(root: Path, *, dry_run: bool = False) -> dict:
+def _annotate_uses(root: Path) -> dict:
     """Write ``_per_use_plan`` into the instance entries through sheet_rename's checked run (lock, scratch
     netlist, reload compare, byte restore). The netlist after, with every new reference mapped back to its
     old one, must equal the netlist before, and must hold each annotated reference once."""
@@ -328,7 +328,7 @@ def _annotate_uses(root: Path, *, dry_run: bool = False) -> dict:
 
         return {"result": body, "verify": verify}
 
-    return sheet_rename._guarded(str(root), None, dry_run, plan)
+    return sheet_rename._guarded(str(root), None, False, plan)
 
 
 def _fix_annotation_plan(run: Any, path: Path, tree: Any, taken: frozenset[str] = frozenset()) -> dict | None:
@@ -1115,7 +1115,7 @@ def _verify_schematic_write(path: Path, written: Path, added_refs: set[str], exp
             continue  # also: absent (off-board symbol, count already checked above) or not unique
         for name, value in wanted.items():
             got = comps[0]["fields"].get(name)
-            if "${" in value or (got or "") == value or sheet_editing._empty_tilde(name, value, got, version):
+            if "${" in value or (got or "") == value or sheet_editing._empty_tilde(value, got, version):
                 continue
             cause = sheet_editing._cause(name, value, got, version)  # the same cause classes as set_properties
             mismatches.append({"file": path.name, "check": "netlist_follows_fields", "expected": f"{ref} field {name} = {value!r}",

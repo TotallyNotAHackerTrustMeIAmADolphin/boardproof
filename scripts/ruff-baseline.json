@@ -15,14 +15,8 @@
     "src/boardproof/pour_step.py": {
       "B905": 4
     },
-    "src/boardproof/routers/kicad_routing_tools.py": {
-      "F401": 1
-    },
     "src/boardproof/rung_runner.py": {
       "E741": 9
-    },
-    "src/boardproof/silk_minimums.py": {
-      "F401": 1
     },
     "src/boardproof/toolsets/copilot.py": {
       "B905": 1,
@@ -38,7 +32,7 @@
       "B905": 1
     },
     "tests/test_autonomy_run_policy.py": {
-      "F401": 4,
+      "F401": 1,
       "F811": 7
     },
     "tests/test_board_outline.py": {
@@ -52,9 +46,6 @@
       "F401": 2,
       "F811": 5
     },
-    "tests/test_golden_path_board.py": {
-      "F401": 1
-    },
     "tests/test_ipc.py": {
       "F401": 1,
       "F841": 1
@@ -67,17 +58,14 @@
       "E402": 1
     },
     "tests/test_rung_backends_policy.py": {
-      "F401": 4,
+      "F401": 2,
       "F811": 7
-    },
-    "tests/test_rung_backends_pour.py": {
-      "F401": 1
     },
     "tests/test_rung_backends_pour_review.py": {
       "B905": 2
     },
     "tests/test_rung_backends_review.py": {
-      "F401": 2,
+      "F401": 1,
       "F811": 11
     },
     "tests/test_rung_runner.py": {
@@ -89,7 +77,7 @@
       "F811": 25
     },
     "tests/test_rung_runner_levers.py": {
-      "F401": 2,
+      "F401": 1,
       "F811": 5
     },
     "tests/test_rung_runner_official_slot.py": {
@@ -98,12 +86,12 @@
       "F811": 4
     },
     "tests/test_rung_runner_policy.py": {
-      "F401": 3,
+      "F401": 2,
       "F811": 20
     },
     "tests/test_rung_runner_protocol.py": {
       "B007": 1,
-      "F401": 4,
+      "F401": 1,
       "F811": 2
     },
     "tests/test_rung_runner_review.py": {

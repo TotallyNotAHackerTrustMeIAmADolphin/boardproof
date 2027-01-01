@@ -329,9 +329,9 @@ def _sum_up(result: dict[str, Any], per_sheet: dict[str, Counter]) -> dict[str, 
 DEFAULT_READ = ("Value", "Footprint", "Datasheet", "Description", "LCSC")
 
 
-def _names(value: Any, what: str, *, allow_none: bool = True) -> list[str] | None:
+def _names(value: Any, what: str) -> list[str] | None:
     """A non-empty list of distinct strings (property names are validated like set_properties does), or None when omitted."""
-    if value is None and allow_none:
+    if value is None:
         return None
     if not isinstance(value, list) or not value:
         raise SheetAuthoringError("invalid_spec", f"{what} must be a non-empty list of strings, or omitted")

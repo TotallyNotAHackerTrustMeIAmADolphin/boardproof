@@ -31,7 +31,6 @@ from boardproof.routers import kicad_routing_tools as krt
 from tests._fixture_copy import copy_fixture
 
 FIXTURES = Path(__file__).parent / "fixtures"
-SIMPLE_LED = FIXTURES / "simple_led.kicad_pcb"
 NAME = "simple_led.kicad_pcb"
 
 # simple_led's outline is (136, 77.5)-(161, 97.5); the router insets the pour by 0.5 mm.

@@ -232,9 +232,9 @@ def _yes(node: Any, name: str, *, bare: bool = True) -> bool:
     return bare and name in [v for v in _atoms(node) if isinstance(v, str)]
 
 
-def _str(node: Any, index: int = 0) -> str:
+def _str(node: Any) -> str:
     values = _atoms(node)
-    return str(values[index]) if len(values) > index else ""
+    return str(values[0]) if values else ""
 
 
 def _fmt(value: float) -> str:

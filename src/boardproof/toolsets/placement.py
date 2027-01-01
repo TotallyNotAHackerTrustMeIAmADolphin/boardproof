@@ -184,8 +184,6 @@ _RELATIVE_RULE = (
     "reports local positions, relative to the page point origin_mm (see frame in the result)."
 )
 
-_OUTLINE_TAGS = ("gr_rect", "gr_line", "gr_arc", "gr_circle", "gr_poly")
-
 
 def _xy(node: Any, tag: str) -> tuple[float, float]:
     values = node.find(tag).values
@@ -470,12 +468,6 @@ def _with_frame(fn):
         return result
 
     return wrapper
-
-
-_LOCKED_NOTE = (
-    "A locked footprint (a raw (locked yes) token; lock_footprints sets and clears it) is never moved "
-    "by this tool."
-)
 
 
 class _LockUnreadable(Exception):

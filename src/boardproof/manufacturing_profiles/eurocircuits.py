@@ -33,8 +33,7 @@ _MASK = _GUIDE + "soldermask/"
 _POOL = "https://www.eurocircuits.com/services/standard-pool/"
 _FETCHED = "2026-12-03"
 
-_MECH = _GUIDE + "mechanical-layer/"
-# verbatim: "The smallest slot width is 0.50mm finished size (ENDSIZE)." (mechanical layer page, read 2026-12-29).
+# verbatim: "The smallest slot width is 0.50mm finished size (ENDSIZE)." (_GUIDE + "mechanical-layer/", read 2026-12-29).
 # The page gives no other rule for a slot's size, for plated and unplated alike; the ring of a plated slot is a
 # plated hole's ("Slots with a copper on the top and bottom layer will treated as PTH").
 SLOT_MIN_WIDTH_MM = 0.50

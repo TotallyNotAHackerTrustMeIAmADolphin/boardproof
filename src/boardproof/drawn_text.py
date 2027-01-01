@@ -31,7 +31,6 @@ from typing import Any
 
 from boardproof import footprint_silk, gerber_openings, kicad_cli, programs, raw_geometry, write_layer
 
-LAYERS = ("F.SilkS", "B.SilkS", "F.Mask", "B.Mask")
 KINDS = ("gr_text", "gr_text_box")
 _KEPT = {"version", "generator", "generator_version", "general", "paper", "title_block", "layers", "setup"}
 _VARIABLE = re.compile(r"\$\{([^{}]*)\}")

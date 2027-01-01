@@ -140,10 +140,6 @@ def test_an_empty_list_is_written_closed() -> None:
     assert _sch("(power)").split("\n")[1] == "\t(power)"
 
 
-def _pts(items: list[str]) -> list[str]:
-    return _sch("(polyline (pts " + " ".join(items) + "))").split("\n")[3:-3]
-
-
 def _xy_lines(wrappers: int, items: list[str]) -> list[str]:
     """The ``(xy`` lines of ``(pts ..)`` nested in ``wrappers`` lists below a sheet, so that the
     points sit at indent depth ``wrappers + 3``."""

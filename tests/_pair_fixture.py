@@ -18,7 +18,6 @@ from tests._fixture_copy import copy_fixture
 FIXTURES = Path(__file__).parent / "fixtures"
 GOLDEN_DIR = FIXTURES / "golden_attiny1616_board"
 GOLDEN_NAME = "golden_attiny1616_board.kicad_pcb"
-GAP_MM = 0.25
 EMPTY_REPORT = {"violations": [], "unconnected_items": [], "schematic_parity": [], "ignored_checks": []}
 TRACK_UUID_PREFIX = "66666666"
 
