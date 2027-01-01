@@ -429,6 +429,7 @@ def test_the_short_answer_stays_long_when_there_is_no_file_for_the_lists(pcb, mo
     result = _tool("place_footprints")(str(pcb), [ON_GND])
     assert result["copper_hits"]["R1"] and result["lost_connections"] and "error" in result["copper_full_lists"], result
     assert "detail=true" not in result["copper_full_lists"]["error"], result  # a repeat would find nothing
+    assert output_detail.ENV_VAR in result["copper_full_lists"]["error"], result  # why there is no file
 
 
 def test_a_proposal_keeps_its_full_copper_lists_outside_the_project(pcb) -> None:
@@ -443,7 +444,7 @@ def test_following_the_advice_of_a_skipped_check_names_the_short(pcb) -> None:
     _append(pcb, VIA)
     place = _tool("place_footprints")
     said = place(str(pcb), [ON_GND], check_copper=False)["copper_summary"]
-    assert "after a written move, move the parts back first" in said, said
+    assert "after a written move, first move the parts away again" in said, said
     place(str(pcb), [FREE], check_copper=False)  # back
     again = place(str(pcb), [ON_GND])
     assert "00000000-0000-4000-8000-000000000003" in [s.get("item_id") for s in again["copper_shorts"]], again

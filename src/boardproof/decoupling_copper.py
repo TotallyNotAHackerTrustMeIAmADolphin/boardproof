@@ -438,7 +438,8 @@ def _skipped(root_after: Any, moved: set[str]) -> dict:
                 out["tracks_and_vias_under_moved_pads"] = count
                 text += (f" {count['tracks']} track(s) and {count['vias']} via(s) lie under the pads of the moved parts. "
                          "To have them checked, call with check_copper on while the board still stands as before: after a "
-                         "written move, move the parts back first (a repeat does not count what the board already had).")
+                         "written move, first move the parts away again, back where you know the old place (a repeat does not count "
+                         "what the board already had).")
     return {"copper_summary": text, **out}
 
 
@@ -480,7 +481,8 @@ def of_change(src: Path, root_before: Any, root_after: Any, moved: set[str], *, 
         kept = output_detail.keep_complete(full, src.parent)
         if "path" not in kept:
             # its own words: the helper's advice to call again would find nothing after a written move
-            return {**full, "copper_full_lists": {"error": "no file could be written for the full lists, so this answer carries them"}}
+            why = kept["error"].rpartition("; ")[0]  # without the advice after the last semicolon
+            return {**full, "copper_full_lists": {"error": f"{why}; so this answer carries them"}}
         short["copper_full_lists"] = {**kept, "holds": ("copper_hits, lost_connections, zone_refill and every reason; only the newest "
                                                         f"{output_detail.KEPT_FILES} answer files are kept")}
         short["copper_summary"] += " The full lists are in the file copper_full_lists.path names."

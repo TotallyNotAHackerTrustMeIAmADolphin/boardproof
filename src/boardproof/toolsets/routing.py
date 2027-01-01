@@ -3572,7 +3572,7 @@ def build(mcp: MCPServer) -> list[str]:
         description=(
             "Add multiple traces to a PCB in one batch call -- never loop this one segment at a time. "
             "The new tracks are measured against other nets' copper, and the answer leads with copper_shorts (new_item, net, item, item_net, "
-            "item_id; the first 50 without detail=true), then copper_summary, copper_counts, zone_refill_count and copper_check; detail=true "
+            "and item_id where the item has a uuid; the first 50 without detail=true), then copper_summary, copper_counts, zone_refill_count and copper_check; detail=true "
             "adds copper_hits (per new track, one record per pair of items: short, clearance_fault or not_judged), zone_refill and every "
             "reason, which without it are in the file copper_full_lists.path names. "
             "Not checked: board edge clearance, keepouts, hole-to-hole, net ties, copper graphics, connectivity of the board. "

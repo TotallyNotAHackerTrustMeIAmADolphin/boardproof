@@ -626,7 +626,7 @@ def _off_board(area: Any, source: Any, result: Any, specs: list[dict], touched: 
 
 _COPPER_RULE = (
     "Keep check_copper on: when a moved pad lands on a via of another net, KiCad's DRC can report no error, so the short can stay unseen. "
-    "The answer leads with copper_shorts when there are any (reference, pad, net, item, item_net, item_id; the first 50 without detail=true), "
+    "The answer leads with copper_shorts when there are any (reference, pad, net, item, item_net, and item_id where the item has a uuid; the first 50 without detail=true), "
     "then copper_summary, copper_counts (each pair once), lost_connections_count, zone_refill_count and copper_check; what the board had "
     "before is not counted. detail=true adds copper_hits (per part, one record per pair of items, each with finding (short, clearance_fault "
     "or not_judged), layers, distance_mm, touches (copper on copper) and touches_hole), lost_connections, zone_refill and every reason; "
