@@ -56,7 +56,7 @@ def _stack_board(tmp_path: Path, chip_footprint: Path, n: int) -> str:
 
 
 def test_place_footprints_reports_a_move_into_a_collision(board_with_three_chips):
-    result = _tools()["place_footprints"](board_with_three_chips, [{"reference": "R2", "x": 10.0, "y": 10.0}])
+    result = _tools()["place_footprints"](board_with_three_chips, [{"reference": "R2", "x": 10.0, "y": 10.0}], detail=True)
     assert result["status"] == "incomplete" and set(result["copper_hits"]) == {"R2"}, result  # pads on pads (issue 894)
     assert result["collision_check"] == "measured"
     assert _pairs(result) == [["R1", "R2"]] and result["collisions_count"] == 1
