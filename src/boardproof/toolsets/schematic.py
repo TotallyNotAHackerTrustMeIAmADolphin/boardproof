@@ -2516,7 +2516,7 @@ def build(mcp: MCPServer) -> list[str]:
         folder; one that shows no use is named in parts_unproven), a unit the library
         symbol lacks, and x or y beyond 3048 mm from the origin.
 
-        Led by order_field_warning and order_field_disagreements (reference, group, fields, settle) when fields of one part it wrote name different parts; nothing else is changed.
+        Led by order_field_warning and order_field_disagreements (reference, group, fields, settle) when fields of one part it wrote name different parts or hold a brace; nothing else is changed.
         """
         path = Path(sch_path)
         if not path.is_file():
@@ -4599,7 +4599,7 @@ def build(mcp: MCPServer) -> list[str]:
         result of that write then carries layout_normalised: true and normalised_lines: N (the lines that changed, a
         count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
 
-        Led by order_field_warning and order_field_disagreements (reference, group, fields, settle) when fields of one part it wrote name different parts; nothing else is changed.
+        Led by order_field_warning and order_field_disagreements (reference, group, fields, settle) when fields of one part it wrote name different parts or hold a brace; nothing else is changed.
         """
         from boardproof import field_check, sheet_replicate
 
@@ -4973,7 +4973,7 @@ def build(mcp: MCPServer) -> list[str]:
         goes on. Refused as sheet_uses_unproven, root_sch or not, when such a project reaches the sheet, or the symbol's data
         names it or a path no read project has. A project outside the folders above the sheet is found only through root_sch.
 
-        Led by order_field_warning and order_field_disagreements (reference, group, fields, settle) when fields of one part it wrote name different parts; nothing else is changed.
+        Led by order_field_warning and order_field_disagreements (reference, group, fields, settle) when fields of one part it wrote name different parts or hold a brace; nothing else is changed.
         """
         from boardproof import field_check, sheet_editing
 
@@ -5155,7 +5155,7 @@ def build(mcp: MCPServer) -> list[str]:
         goes on. Refused as sheet_uses_unproven, root_sch or not, when such a project reaches the sheet, or the symbol's data
         names it or a path no read project has. A project outside the folders above the sheet is found only through root_sch.
 
-        Led by order_field_warning and order_field_disagreements (reference, group, fields, settle) when fields of one part it wrote name different parts; nothing else is changed.
+        Led by order_field_warning and order_field_disagreements (reference, group, fields, settle) when fields of one part it wrote name different parts or hold a brace; nothing else is changed.
         """
         from boardproof import field_check, sheet_editing
 
@@ -5619,7 +5619,7 @@ def build(mcp: MCPServer) -> list[str]:
         (net_rule_orphaned, net_class_changes) and nothing is written. net_classes_checked false says that the classes could not be compared and
         nothing was refused for them.
 
-        Led by order_field_warning and order_field_disagreements (reference, group, fields, settle) when fields of one part it wrote name different parts; nothing else is changed.
+        Led by order_field_warning and order_field_disagreements (reference, group, fields, settle) when fields of one part it wrote name different parts or hold a brace; nothing else is changed.
         """
         from boardproof import field_check, property_rename
 
@@ -5788,7 +5788,7 @@ def build(mcp: MCPServer) -> list[str]:
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
 
-        Led by order_field_warning and order_field_disagreements (reference, group, fields, settle) when fields of one part it wrote name different parts; nothing else is changed.
+        Led by order_field_warning and order_field_disagreements (reference, group, fields, settle) when fields of one part it wrote name different parts or hold a brace; nothing else is changed.
         """
         from boardproof import assembly_variants
 

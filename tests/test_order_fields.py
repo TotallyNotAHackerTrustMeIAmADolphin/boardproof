@@ -289,3 +289,17 @@ def test_a_variant_that_overrides_one_number_says_it(tmp_path) -> None:
     assert done["ok"] is True and next(iter(done)) == "order_field_warning", done
     (row,) = done["order_field_disagreements"]
     assert (row["variant"], row["reference"], row["fields"]) == ("FabA", "R1", {"LCSC": "C2222", "LCSC Part": "C1000"})
+
+
+def test_unannotated_parts_are_not_one_part_and_a_sheet_no_project_holds_says_it_was_read_alone(tmp_path, tools) -> None:
+    sch = Path(project_toolset._project_create(str(tmp_path / "p"), "demo")["schematic_path"])
+    sch.with_suffix(".kicad_pro").unlink()
+    done = tools["add_symbols"](str(sch), [{"lib_id": "Device:R", "x": x, "y": 50.8, "ref": "R?", "properties": {"LCSC": n}}
+                                           for n, x in (("C1", 50.8), ("C2", 101.6))])
+    assert done["status"] == "ok" and "order_field_warning" not in done, done
+    assert "order_field_check_incomplete" in done, done
+
+
+@pytest.mark.parametrize("name", ["LCSC_PN", "MFR_PN", "Manufacturer_PN"])
+def test_the_export_still_reads_its_own_names(name) -> None:
+    assert field_check.order_value({name: "C1"}, field_check.ORDER_NUMBER_NAMES if name == "LCSC_PN" else field_check.MAKER_NUMBER_NAMES) == "C1"

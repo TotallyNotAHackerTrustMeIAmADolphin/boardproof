@@ -376,7 +376,7 @@ def variant_notice(result: dict[str, Any], variants: list[dict], scan: dict[str,
     if not rows:
         return result
     said = "; ".join(f"{r['reference']} in variant {r['variant']}: " + ", ".join(f"{n}={v}" for n, v in r["fields"].items()) for r in rows[:10])
-    return {"order_field_warning": f"fields of one part name different parts: {said}", "order_field_disagreements": rows, **result}
+    return {"order_field_warning": f"fields of one part name different parts or hold a brace: {said}", "order_field_disagreements": rows, **result}
 
 
 def _alias_variants(used: list[tuple[str, dict[str, str]]]) -> list[dict[str, Any]]:
