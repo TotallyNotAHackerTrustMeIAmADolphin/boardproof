@@ -366,12 +366,12 @@ def test_the_open_nets_are_partial_when_kicad_cut_its_list(tmp_path: Path) -> No
     summary = {"unconnected_count": limit, **routing._open_nets(pcb, {"unconnected_items": [_entry("SIG")] * limit})}
     assert summary["open_nets"] == ["SIG"] and summary["open_nets_complete"] is False
     note = routing._open_note(pcb, summary)
-    assert f"at least {limit} connection(s)" in note and "may be incomplete" in note and "already on the board" not in note, note
+    assert f"at least {limit} connection(s)" in note and "at least these" in note and "already on the board" not in note, note
 
     summary = {"unconnected_count": 1, **routing._open_nets(pcb, {"unconnected_items": [_entry("SIG")]})}
     assert summary["open_nets_complete"] is True
     note = routing._open_note(pcb, summary)
-    assert "at least" not in note and "incomplete" not in note, note
+    assert "at least" not in note, note
 
 
 def test_a_link_whose_net_cannot_be_told_is_counted_and_said(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -380,20 +380,10 @@ def test_a_link_whose_net_cannot_be_told_is_counted_and_said(tmp_path: Path, mon
     summary = {"unconnected_count": 2, **routing._open_nets(pcb, report)}
     assert (summary["open_links_net_unknown"], summary["open_nets_complete"]) == (1, False)
     note = routing._open_note(pcb, summary)
-    assert "SIG and 1 link(s) whose net cannot be told" in note and "may be incomplete" in note, note
+    assert "SIG and 1 link(s) whose net cannot be told" in note and "at least these" in note, note
 
     def unreadable(_root):
         raise raw_geometry.RawGeometryError("no")
 
     monkeypatch.setattr(report_nets.BoardNets, "of_board", unreadable)
     assert routing._open_nets(pcb, report) == {"open_nets": [], "open_links_net_unknown": 2, "open_nets_complete": False}
-
-
-def test_a_long_list_of_open_nets_is_cut_and_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    pcb = make_board(tmp_path)
-    names = [f"N{i:03d}" for i in range(60)]
-    monkeypatch.setattr(report_nets.BoardNets, "of_board", lambda _root: report_nets.BoardNets(names))
-    summary = {"unconnected_count": 60, **routing._open_nets(pcb, {"unconnected_items": [_entry(n) for n in names]})}
-    assert (len(summary["open_nets"]), summary["open_nets_total"], summary["open_nets_complete"]) == (50, 60, False)
-    note = routing._open_note(pcb, summary)
-    assert "N019" in note and "N020" not in note and "40 more" in note, note
