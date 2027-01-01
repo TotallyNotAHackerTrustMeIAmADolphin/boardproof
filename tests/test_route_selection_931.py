@@ -5,11 +5,11 @@ from __future__ import annotations
 
 from collections import Counter
 from pathlib import Path
-from typing import Any
+
 
 import pytest
 
-from boardproof import board_rules, kicad_cli, route_selection, write_layer
+from boardproof import board_rules, route_selection, write_layer
 from boardproof.routers import kicad_routing_tools as krt
 from boardproof.toolsets import routing
 from tests.test_drc_net_differences_927 import _board, _pad_on_via
