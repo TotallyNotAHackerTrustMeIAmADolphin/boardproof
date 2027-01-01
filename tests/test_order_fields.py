@@ -9,8 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from boardproof import bom_lcsc, field_check, write_layer
+from boardproof import assembly_variants, bom_lcsc, field_check, write_layer
 from boardproof.toolsets import manufacturing
+from boardproof.toolsets import project as project_toolset
+from tests import rename_fixture
 from tests import test_check_symbol_fields as _check
 from tests import test_sheet_pins as _base
 from tests._fixture_copy import copy_fixture
@@ -138,3 +140,26 @@ def test_a_board_whose_footprint_keeps_the_old_field_says_it(tmp_path) -> None:
     write_layer.save(root, pcb)
     done = field_check.board_notice({"status": "imported"}, str(pcb))
     assert next(iter(done)) == "order_field_warning" and "update_fields" in done["order_field_disagreements"][0]["settle"]
+
+
+def test_a_copied_part_and_a_replaced_symbol_say_it(tmp_path, tools) -> None:
+    sch = Path(project_toolset._project_create(str(tmp_path / "p"), "demo")["schematic_path"])
+    assert tools["add_symbols"](str(sch), [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R1", "properties": {
+        "LCSC": "C1", "LCSC Part": "C2"}}])["status"] == "ok"
+    done = tools["replicate_group"](str(sch), region={"x1": 43.18, "y1": 43.18, "x2": 58.42, "y2": 58.42}, copies=1, pitch={"dx": 25.4, "dy": 0})
+    assert done["ok"] is True and [r["reference"] for r in done["order_field_disagreements"]] == ["R2"], done
+    done = tools["replace_symbols"](str(sch), [{"reference": "R1", "lib_id": "Device:C"}])
+    assert done["ok"] is True and next(iter(done)) == "order_field_warning", done
+    assert [r["reference"] for r in done["order_field_disagreements"]] == ["R1"]
+
+
+def test_a_variant_that_overrides_one_number_says_it(tmp_path) -> None:
+    root = rename_fixture.build(tmp_path)
+    t = rename_fixture.tools()
+    assert t["set_properties"](str(root), [{"reference": "R1", "set": {"LCSC": "C1000", "LCSC Part": "C1000"}}])["status"] == "ok"
+    found = assembly_variants.propose_assembly_variants(
+        str(root), [{"name": "FabA", "symbols": [{"reference": "R1", "fields": {"LCSC": "C2222"}}]}])
+    done = assembly_variants.confirm_assembly_variants(str(root), found["revision_token"])
+    assert done["ok"] is True and next(iter(done)) == "order_field_warning", done
+    (row,) = done["order_field_disagreements"]
+    assert (row["variant"], row["reference"], row["fields"]) == ("FabA", "R1", {"LCSC": "C2222", "LCSC Part": "C1000"})
