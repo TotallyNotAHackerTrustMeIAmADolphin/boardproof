@@ -142,6 +142,9 @@ def test_a_pour_the_route_cuts_counts_and_is_said() -> None:
     assert selection.counted_open(after)["unconnected_count"] == 1
     assert selection.counted_open(after)["open_nets"] == ["GND"]
     assert "OPENS connections of left-out net(s) GND" in selection.note(after)
+    assert "not counted as the router's failures: SIG. " in selection.note(after)
+    unnamed_pins = route_selection.Selection(left_out=frozenset({"GND", "unconnected-(U1-Pad1)"}), before_complete=False)
+    assert "GND" in unnamed_pins.note(after) and "unconnected-(" not in unnamed_pins.note(after)
     assert selection.counted_open({**after, "open_nets_complete": False})["unconnected_count"] == 3
 
 

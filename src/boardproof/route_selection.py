@@ -73,9 +73,9 @@ class Selection:
                      "cut): route again with route_poured_nets=True or finish them by hand. ")
         if self.left_out and not (self.before_complete and (summary or {}).get("open_nets_complete")):
             said += (f"It is not known whether this route opened connections of the left-out net(s) "
-                     f"{', '.join(sorted(self.left_out))} (KiCad's list of open connections is cut off or an entry "
+                     f"{', '.join(sorted(n for n in self.left_out if not n.startswith('unconnected-(')))} (KiCad's list of open connections is cut off or an entry "
                      "names no net): verify_board counts them. ")
-        if still := sorted(n for n in self.left_out if self.open_before[n] or after.get(n, 0)):
+        if still := sorted(n for n in self.left_out if self.open_before[n]):
             said += f"Left out and still open, not counted as the router's failures: {', '.join(still)}. "
         return said
 
