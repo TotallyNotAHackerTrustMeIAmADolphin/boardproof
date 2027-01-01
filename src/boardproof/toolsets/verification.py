@@ -917,8 +917,8 @@ def build(mcp: MCPServer) -> list[str]:
         `placement_quality` is a warning that changes no verdict: supply pins
         without a capacitor within 3 mm (worst three capacitors), passives over
         10 mm from the pin they serve (worst three), what was not checked, and
-        the tools with the full lists. Its `status` `incomplete` is not a clean
-        result.
+        the tools with the full lists. Its `status` `incomplete` means that
+        something was not checked.
 
         Narrower and faster than `pcb_run_drc`: useful as a quick check
         immediately after moving/placing footprints, before routing exists
@@ -1236,8 +1236,8 @@ def build(mcp: MCPServer) -> list[str]:
         `placement_quality` is a warning that changes no verdict: supply pins
         without a capacitor within 3 mm (worst three capacitors), passives over
         10 mm from the pin they serve (worst three), what was not checked, and
-        the tools with the full lists. Its `status` `incomplete` is not a clean
-        result.
+        the tools with the full lists. Its `status` `incomplete` means that
+        something was not checked.
         """
         path = Path(pcb_path)
         if not path.is_file():

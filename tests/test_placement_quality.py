@@ -22,7 +22,7 @@ from tests.test_decoupling_check import BOARD, mutated
 def test_pins_without_a_near_capacitor_and_the_capacitors_they_lack_are_named() -> None:
     block = placement_quality.block(BOARD)
     caps = block["capacitors"]
-    assert block["status"] == "warning" and "before_routing" not in block
+    assert block["status"] == "findings" and "before_routing" not in block
     assert (caps["supply_pins_judged"], caps["supply_pins_without_capacitor"], caps["capacitors_too_far"]) == (3, 2, 2)
     assert caps["worst"] == ["C2 6.10 mm from U2.3", "C1 3.55 mm from U2.2"]  # C3 serves U1.4
     assert caps["worst_pins"] == ["U2.3 6.10 mm from C2", "U2.2 3.55 mm from C1"]
@@ -88,7 +88,7 @@ def test_the_worst_three_passives_and_no_supply_capacitor_among_them(monkeypatch
     rows = (_row("C9", 40.0, "supply"), _row("R1", 11.0), _row("R2", 14.0), _row("L1", 20.0, "supply"), _row("C4", 12.0), _row("R3", 3.0))
     block = _fake(monkeypatch, {}, passives=rows)
     passives = block["passives"]
-    assert (passives["over_bound"], passives["checked"]) == (4, 5) and block["status"] == "warning"
+    assert (passives["over_bound"], passives["checked"]) == (4, 5) and block["status"] == "findings"
     assert [r.split()[0] for r in passives["worst"]] == ["L1", "R2", "C4"]
 
 
@@ -102,9 +102,7 @@ def test_further_capacitors_of_a_served_rail_and_bulk_ones_of_another_part_are_n
 
 
 def test_a_board_that_cannot_be_read_has_no_counts(tmp_path: Path) -> None:
-    board = tmp_path / "broken.kicad_pcb"
-    board.write_text("(kicad_pcb (footprint")
-    block = placement_quality.block(board)
+    block = placement_quality.block(tmp_path / "missing.kicad_pcb")
     assert block["status"] == "incomplete"
     for part in ("capacitors", "passives"):
         assert block[part]["status"] == "incomplete" and block[part]["reason"] and len(block[part]) == 2

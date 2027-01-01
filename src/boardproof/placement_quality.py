@@ -118,7 +118,7 @@ def block(path: str | Path, root: Any = None, *, route: bool = False) -> dict:
         finding = finding or found
         missed += gaps
     return {
-        "status": "warning" if finding else "incomplete" if missed else "none_found",
+        "status": "findings" if finding else "incomplete" if missed else "none_found",
         **({"before_routing": BEFORE_ROUTING} if route and finding else {}),
         **parts,
         "not_checked": missed,
