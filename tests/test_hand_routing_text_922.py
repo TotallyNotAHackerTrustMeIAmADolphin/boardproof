@@ -49,6 +49,7 @@ def test_the_server_says_it_before_the_first_track() -> None:
         assert "aesthetic" in text and START in text and "known mistake" in text and BY_HAND in text
     for name in ("render_board_routing", "propose_track_window_clear", "propose_via_edits", "lock_copper"):
         assert name in answer["how_to_route"]
+    assert "lock_copper locked=false" in answer["how_to_route"]
     assert "lay and lock critical nets by hand" in (server.instructions or "")
     assert "finishing by hand" in toolsets and "render_board_routing" in toolsets
     assert "while routing by hand" in description.split(".")[0]

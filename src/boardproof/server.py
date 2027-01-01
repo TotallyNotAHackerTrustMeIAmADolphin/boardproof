@@ -72,7 +72,7 @@ HOW_TO_ROUTE = (
     "query_board_window, add_traces (board-local: subtract origin_mm), pcb_run_drc (load_toolset verification), "
     "render_board_routing (load_toolset diagnostics), and open the picture before the next area. To redraw: "
     "propose_track_window_clear and propose_via_edits (page mm, not board-local; confirm_track_edit; unlock with "
-    "lock_copper first). Pictures judge how "
+    "lock_copper locked=false first). Pictures judge how "
     "it looks, the checks whether it is right: only a verify_board PASS says so."
 )
 
