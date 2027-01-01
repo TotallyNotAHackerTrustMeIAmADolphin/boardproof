@@ -393,3 +393,60 @@ def test_the_summary_says_when_pictures_lack_something_and_when_boards_do_not_co
     assert "do not connect the same pads" in _render(board, tmp_path / "out", compare_to=str(other))["summary"]
     monkeypatch.setattr(placement_view, "_picture", lambda *a, **k: (_ for _ in ()).throw(MemoryError("boom")))
     assert _render(board, tmp_path / "out")["summary"].startswith("The pictures lack 1 picture(s)")
+
+
+def _judge(board: Path, tmp_path: Path, *capacitors: tuple[str, float, bool, bool], all_listed: bool = True):
+    """``_supply_pads`` on a check report where U1.8 has these capacitors: (reference, gap, same side, outlines inexact)."""
+    scene = _render(board, tmp_path) and placement_view.read_scene(write_layer.load(board), (128.5, 90.0))
+    items = [{"capacitor": c, "net": "+3V3", "pairs": [{"ic": "U1", "pin": "8", "gap_mm": gap, "same_side": same,
+                                                        **({"outline_not_exact": True} if inexact else {})}]}
+             for c, gap, same, inexact in capacitors]
+    every = {"threshold_mm": 1.5, "skipped": [], "capacitors": {"items": items, "all_listed": all_listed},
+             "classification": {"ics": ["U1"], "power_nets": [{"net": "+3V3"}]}}
+    marks = placement_view._Marks()
+    placement_view._supply_pads(scene, every, marks)
+    return marks
+
+
+def test_what_rings_a_supply_pad(board: Path, tmp_path: Path) -> None:
+    def ringed(*capacitors, **kwargs):
+        marks = _judge(board, tmp_path, *capacitors, **kwargs)
+        return [r["nearest_judged_capacitor"] for r in marks.pads], [r["nearest_judged_capacitor"] for r in marks.no_line]
+
+    assert ringed(("C1", 0.1, False, False)) == (["C1"], [])  # on the other side it serves nothing
+    assert ringed(("C1", 5.0, True, False), ("C2", 0.5, False, False)) == (["C1"], [])
+    assert ringed(("C1", 0.1, True, True)) == ([], ["C1"])
+    assert ringed(("C1", 0.1, True, True), ("C2", 0.5, True, False)) == ([], [])  # C2 is surely near
+    assert ringed(("C1", 5.0, True, False), all_listed=False) == ([], ["C1"])
+
+
+def test_the_choice_of_nets_and_parts_holds_for_pads(board: Path, tmp_path: Path, monkeypatch) -> None:
+    for kwargs in ({"parts": ["R1"]}, {"nets": ["A"]}):
+        assert _render(board, tmp_path, **kwargs)["attention"]["supply_pads_without_near_capacitor"] == []
+    assert len(_render(board, tmp_path, parts=["C1"])["attention"]["supply_pads_without_near_capacitor"]) == 1
+    real = placement_view.decoupling_check.check_decoupling_placement
+
+    def skipped(*args, every, **kwargs):
+        report = real(*args, every=every, **kwargs)
+        every["skipped"] = [{"reference": "C7", "reason": "pad_copper_not_measured", "net": "+3V3"}]
+        return report
+
+    monkeypatch.setattr(placement_view.decoupling_check, "check_decoupling_placement", skipped)
+    assert _render(board, tmp_path, nets=["A"])["attention"]["no_line"] == []
+
+
+def test_the_capacitor_line_is_drawn(board: Path, tmp_path: Path) -> None:
+    result = _render(board, tmp_path / "out")
+    image, ends = result["images"][0], _ends(board, result)
+    a, b = ends["C1", "1"], ends["U1", "8"]
+    with Image.open(image["png"]) as picture:
+        pixels = picture.convert("RGB").load()
+    left, top, scale, x0, y0 = *image["region_origin_px"], image["px_per_mm"], *image["region_mm"][:2]
+    x, y = (round(o + (a[k] + (b[k] - a[k]) * 0.3 - z) * scale) for k, o, z in ((0, left, x0), (1, top, y0)))
+    assert any(pixels[x + i, y + j] == placement_view._CAPACITOR_LINE for i in range(-2, 3) for j in range(-2, 3))
+
+
+def test_bare_supply_pads_are_said_in_the_summary_as_pads(tmp_path: Path) -> None:
+    board = _board(tmp_path / "s.kicad_pcb", PARTS, {**NETS, "+5V": ["U1.7"]})
+    summary = _render(board, tmp_path / "out")["summary"]
+    assert "1 supply pad(s) have no capacitor to measure" in summary and "supply_pads_without" not in summary

@@ -2,7 +2,7 @@
 
 Drawn with Pillow from the raw tokens of the file (hard rule 2), one picture per board side: outline and cut-outs, keepouts,
 courtyards, pads, pin 1, references, and the connections of each net as straight lines (``ratsnest``). Tracks, vias and pours
-are not drawn. Marked in red: the supply pads of chips with no capacitor near enough (the gaps of
+are not drawn. Marked in red: the supply pads of chips with no judged capacitor near enough (the gaps of
 ``check_decoupling_placement``, seen from the pin), the other passives ``check_passive_distance`` reports far from their pin (no
 second measure) and the courtyard overlaps of ``placement_anchor.collisions``, the measure of ``place_footprints``.
 
@@ -51,6 +51,7 @@ _SIGNALS = ((0, 90, 220), (0, 140, 60), (0, 140, 150), (110, 60, 200), (140, 90,
 _LEFT, _TOP, _STRIP_PX, _MIN_WIDTH = 46, 20, 80, 640  # the margins of the grid figures and the strip
 _GRID_STEPS = (0.5, 1, 2, 5, 10, 20, 25, 50, 100, 200, 500)
 _MOVE_MM = 1e-3
+_BARE = "supply_pads_without_a_capacitor_to_measure"
 _CAPACITOR_LINE = (60, 60, 60)
 _LEGEND_CAPACITORS = "capacitor lines (thin, dark): nearest pad, not necessarily the one it is meant for. purple: keepout; green: moved"
 
@@ -312,19 +313,20 @@ def _supply_pads(scene: _Scene, every: dict, marks: _Marks) -> None:
         unmeasured = None if nets is None else unmeasured | set(nets)
     for (ic, number, net), found in sorted(pins.items()):
         same = [f for f in found if f[1]["same_side"]]
-        capacitor, pair = min(same or found, key=lambda f: (f[1]["gap_mm"], f[0]))
-        entry = {"pad": f"{ic}.{number}", "net": net, "nearest_capacitor": capacitor, "gap_mm": pair["gap_mm"], "same_side": bool(same)}
-        near = bool(same) and pair["gap_mm"] <= bound
-        if near and not pair.get("outline_not_exact"):
+        close = [f for f in same if f[1]["gap_mm"] <= bound]
+        if any(not f[1].get("outline_not_exact") for f in close):
             continue
-        if near:
+        # "judged": a capacitor the check skips or leaves out by its reference may be nearer than this one
+        capacitor, pair = min(close or same or found, key=lambda f: (f[1]["gap_mm"], f[0]))
+        entry = {"pad": f"{ic}.{number}", "net": net, "nearest_judged_capacitor": capacitor, "gap_mm": pair["gap_mm"], "same_side": bool(same)}
+        if close:
             marks.no_line.append({**entry, "reason": "the pad outlines are not exact: whether the capacitor is near enough is not known"})
         elif unmeasured is None or net in unmeasured:
             marks.no_line.append({**entry, "reason": "a capacitor the check did not measure may be the near one"})
         elif not (pads := _pads_of(scene, ic, number, net)):
             marks.no_line.append({**entry, "reason": "the pad was not found in the picture's reading"})
         else:
-            label = f"{ic}.{number}: {capacitor} {'' if same else 'other side, '}{pair['gap_mm']:.1f} mm"
+            label = f"{ic}.{number}: judged {capacitor} {'' if same else 'other side, '}{pair['gap_mm']:.1f} mm"
             marks.pads.append({**entry, "_pads": pads, "_label": label})
     # a supply pad the check has no capacitor for: named, not marked
     power = {row["net"] for row in every["classification"]["power_nets"]}
@@ -332,7 +334,7 @@ def _supply_pads(scene: _Scene, every: dict, marks: _Marks) -> None:
     bare = sorted({f"{scene.parts[p.part].reference}.{p.number}" for p in scene.pads
                    if p.net in power and scene.parts[p.part].reference in chips and (scene.parts[p.part].reference, p.number, p.net) not in pins})
     if bare:
-        marks.gaps["supply_pads_without_a_capacitor_to_measure"] = bare
+        marks.gaps[_BARE] = bare
 
 
 def _marks(path: Path, root: Any, scene: _Scene, power_nets: list[str] | None) -> _Marks:
@@ -623,7 +625,7 @@ def _picture(scene: _Scene, side: str, box: Box, dpi: int, lines: list[ratsnest.
     draw.text((6, top + 2), f"{side.upper()} side. {_STRIP}", font=font, fill=_INK)
     draw.text((6, top + 20), "lines: orange supply, other colours signals (dashed: one end on the other side); ground left out unless asked",
               font=font, fill=_INK)
-    draw.text((6, top + 38), "red: ring = supply pad with no capacitor near; line = passive far; area = courtyards overlap. black dot: pin 1",
+    draw.text((6, top + 38), "red: ring = supply pad, no judged capacitor near; line = passive far; area = courtyards overlap. black dot: pin 1",
               font=font, fill=_INK)
     draw.text((6, top + 56), _LEGEND_CAPACITORS,
               font=font, fill=_INK)
@@ -693,7 +695,10 @@ def _summary(versions: list[dict], images: list[dict], not_drawn: list[dict], pr
         if count := sum(image[key] for image in images):
             lacking.append(f"{count} {what} without room (take regions or tile_mm)")
     picture = f"The pictures lack {', '.join(lacking)}." if lacking else "The pictures are good to use."
-    unjudged = sorted({check for v in versions for check in v["not_judged"]})
+    bare = sum(len(v["not_judged"].get(_BARE, [])) for v in versions)
+    if bare:
+        picture += f" {bare} supply pad(s) have no capacitor to measure and no mark (see not_judged)."
+    unjudged = sorted({check for v in versions for check in v["not_judged"] if check != _BARE})
     if unjudged:
         picture += f" Red marks may be missing: {', '.join(unjudged)} did not judge everything (see not_judged)."
     if compare := [p for p in problems if "compare" in p or "paired" in p]:
@@ -790,7 +795,7 @@ def render_board_placement(pcb_path: str, output_dir: str, *, sides: Any = None,
 
             def of_row(row: dict) -> bool:
                 if "pad" in row:
-                    return (parts is None or any(_matches(ref, parts) for ref in (row["pad"].rpartition(".")[0], row["nearest_capacitor"]))) and (
+                    return (parts is None or any(_matches(ref, parts) for ref in (row["pad"].rpartition(".")[0], row["nearest_judged_capacitor"]))) and (
                         nets is None or _matches(row["net"], nets))
                 return picked((row.get("capacitor") or row.get("passive"),))
 
