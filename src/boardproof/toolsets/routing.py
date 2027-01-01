@@ -3778,6 +3778,8 @@ def build(mcp: MCPServer) -> list[str]:
         propose_route_with_retry,
         description=(
             rule_files.SENTENCE + " "
+            "A proposal carries placement_quality, a warning on capacitors and passives placed far from their pins; "
+            "with findings its before_routing says to repair the placement before routing. "
             "Diagnose-and-retry autorouting: run the chosen backend (freerouting, default, or "
             "kicad_routing_tools -- ~50x faster, routes .kicad_pcb directly), score against real "
             "kicad-cli DRC against the board's ORIGINAL rules (never the router's own score), "

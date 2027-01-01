@@ -251,3 +251,12 @@ def test_an_unjudged_bulk_capacitor_is_named_as_not_checked(monkeypatch: pytest.
     near = {("U1", "1", "VCC"): [(0.5, 0.5, "C1")]}
     block = _fake(monkeypatch, near, gaps=("bulk_capacitors_not_judged",), passives=(_row("R1", 2.0),))
     assert block["status"] == "incomplete" and block["not_checked"] == ["capacitors: bulk_capacitors_not_judged"]
+
+
+def test_the_descriptions_an_agent_reads_name_the_block() -> None:
+    mcp = MCPServer("test")
+    verification.build(mcp)
+    route.routing.build(mcp)
+    told = {t.name: t.description for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+    for tool in ("pcb_check_collisions", "pcb_check_placement", "propose_route_with_retry"):
+        assert "placement_quality" in told[tool], tool
