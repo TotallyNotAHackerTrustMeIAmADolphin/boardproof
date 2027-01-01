@@ -13,9 +13,8 @@ from mcp.server.mcpserver import MCPServer
 
 from boardproof import kicad_cli, write_layer
 from boardproof import schematic_readability as sr
-from boardproof.toolsets import verification
+from boardproof.toolsets import schematic, verification
 from tests.test_schematic_readability import SIMPLE_LED, clean_sheet, prop, symbol
-from tests.test_verification_toolset import SCH_FIXTURE
 
 RUNG1 = Path(__file__).parents[1] / "evals" / "rung1" / "project" / "rung1_usbc_attiny1616.kicad_sch"
 
@@ -96,13 +95,19 @@ def test_the_command_line_exits_non_zero_for_a_named_file_that_fails(capsys, tmp
     assert "FAIL" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize(("severity", "named"), [("warning", True), ("error", False)])
-def test_erc_without_errors_names_the_readability_check(monkeypatch, severity: str, named: bool) -> None:
-    raw = {"sheets": [{"path": "/", "violations": [
-        {"type": "x", "severity": severity, "description": "d", "items": [], "pos": {"x": 0, "y": 0}}]}]}
+def test_erc_and_connectivity_carry_the_readability_result(monkeypatch) -> None:
+    raw = {"sheets": [{"path": "/", "violations": []}]}
     monkeypatch.setattr(kicad_cli, "run_erc", lambda path: raw)
     server = MCPServer("t")
     verification.build(server)
-    tool = server._tool_manager.get_tool("sch_run_erc").fn
-    out = tool(str(SCH_FIXTURE))
-    assert ("check_schematic_readability" in out.get("next_check", "")) is named
+    schematic.build(server)
+    for name in ("sch_run_erc", "check_connectivity"):
+        out = server._tool_manager.get_tool(name).fn(str(RUNG1))
+        note = out["readability"]
+        assert note["verdict"] == "findings" and note["counts"]["label_only_wiring"] == 1, name
+        assert note["worst"][0]["rule"] == "label_only_wiring" and len(note["worst"]) == 5, name
+    assert out["status"] != "findings"  # the readability result is beside the tool's own status
+
+
+def test_a_readability_check_that_stops_is_incomplete(tmp_path: Path) -> None:
+    assert sr.readability_note(tmp_path / "gone.kicad_sch")["verdict"] == "incomplete"

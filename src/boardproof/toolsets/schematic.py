@@ -5967,8 +5967,15 @@ def build(mcp: MCPServer) -> list[str]:
         kicad_tools record that names only a base name two sheet files share is attributed to neither; when it could
         matter (a missing_from_netlist entry, an issue other than possible_floating_wire, or a pin of a symbol whose
         library symbol is not embedded) the status is incomplete and the reason names the base name.
+        readability: a warning beside this result, never part of its status: verdict, counts and worst places of
+        check_schematic_readability for this sheet and those below it.
         """
-        return _connectivity_of(sch_path)
+        from boardproof import schematic_readability
+
+        out = _connectivity_of(sch_path)
+        if Path(sch_path).is_file():
+            out["readability"] = schematic_readability.readability_note(sch_path)
+        return out
 
     @_read_only
     def check_project(sch_path: str, root_sch: str | None = None, checks: list[str] | None = None, detail: bool = False) -> dict:

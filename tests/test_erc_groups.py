@@ -401,7 +401,7 @@ def test_the_flat_fields_are_the_same_as_before(real_tools):
     from kicad_tools.schema import Schematic
 
     plain = verification._to_jsonable(Schematic.load(SCH_FIXTURE).run_erc())
-    assert {k: v for k, v in out.items() if k not in ("status", "groups", "grouping", "sheet_check", "next_check")} == {**plain, **SETTINGS_FIELDS}
+    assert {k: v for k, v in out.items() if k not in ("status", "groups", "grouping", "sheet_check", "readability")} == {**plain, **SETTINGS_FIELDS}
 
 
 # ---------------------------------------------------------------------------- guards on the text

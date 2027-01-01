@@ -1087,6 +1087,38 @@ def check_schematic_readability(sch_path: str, root_sch: str | None = None, deta
     }
 
 
+_WORST_FIRST = (*WARNING_RULES, *RULES)
+_WORST = 5
+
+
+def readability_note(sch_path: str | Path) -> dict[str, Any]:
+    """The check's result for another tool's answer (``sch_run_erc``, ``check_connectivity``; issue 923): over the sheet given and
+    the sheets below it, the files those tools read. A warning beside their result: it changes no verdict of theirs. It never
+    raises: what stops the check is ``incomplete``."""
+    try:
+        report = check_project(sch_path)
+        found = [v for s in report.sheets for v in (*s.warnings, *s.violations)]
+        gaps = list(report.problems) + [f"{s.sheet}: {why}" for s in report.sheets for why in s.not_measured]
+    except Exception as exc:  # noqa: BLE001 - a check that stops is never a clean sheet
+        return {"verdict": "incomplete", "not_measured": [f"{type(exc).__name__}: {exc}"], "note": _NOTE}
+    found.sort(key=lambda v: _WORST_FIRST.index(v.rule))
+    counts = Counter(v.rule for v in found)
+    first = {v.rule: v for v in reversed(found)}  # one of each rule before a second of any
+    worst = sorted(found, key=lambda v: (v is not first[v.rule], _WORST_FIRST.index(v.rule)))[:_WORST]
+    return {
+        "verdict": "incomplete" if gaps else "findings" if found else "no_findings",
+        "counts": {rule: counts[rule] for rule in _WORST_FIRST if counts[rule]},
+        "worst": [{"rule": v.rule, "sheet": v.sheet, "at_mm": list(v.at_mm) if v.at_mm else None, "what": v.message[:160]}
+                  for v in worst],
+        **({"not_measured": gaps[:_WORST]} if gaps else {}),
+        "note": _NOTE,
+    }
+
+
+_NOTE = ("A warning on readability, not an electrical result: the drawing is not done until check_schematic_readability "
+         "(schematic toolset) has no findings.")
+
+
 def summarise(reports: Sequence[ProjectReport]) -> dict[str, Any]:
     """The baseline figures over projects: sheets, how many pass, violations per rule."""
     sheets = [s for r in reports for s in r.sheets]

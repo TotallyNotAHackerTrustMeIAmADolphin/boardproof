@@ -15,7 +15,7 @@ A right netlist and a clean ERC are not enough. Done means:
 - Repeated blocks drawn alike.
 - A page size that fits. Nothing overlaps.
 
-Work block by block: draw one block, `render_region` it (`diagnostics` toolset), open the picture and look, fix, then the next block. Last step before "done": `check_schematic_readability` (item 5).
+Work block by block: draw one block, `render_region` just that block (`diagnostics` toolset), open the picture and look, fix, then the next block. One picture of the whole sheet shows nothing on a large page (an A1 sheet in one picture is unreadable). Last step before "done": `check_schematic_readability` (item 5); the `readability` block of `sch_run_erc` and `check_connectivity` is a warning from it, not a pass.
 
 `set_properties` is there from the start. Every other `schematic` tool needs `load_toolset`, which takes a list of names to load several at once.
 
