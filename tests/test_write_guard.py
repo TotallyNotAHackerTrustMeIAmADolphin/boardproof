@@ -519,6 +519,7 @@ NON_KICAD_RAW = {
     ("current_density_view.py", "draw"): "Pillow image save into a BytesIO in memory (issue 704)",
     ("board_routing_view.py", "_picture"): "Pillow image save into a BytesIO in memory (issue 635)",
     ("board_routing_view.py", "render_board_routing"): "the routing view PNGs in the caller's output directory (issue 635)",
+    ("board_routing_view.py", "planned_picture"): "the PNG of an add_traces dry run in the caller's output directory or the temporary folder (issue 925)",
     ("placement_view.py", "_picture"): "Pillow image save into a BytesIO in memory (issue 926)",
     ("placement_view.py", "render_board_placement"): "the placement view PNGs in the caller's output directory (issue 926)",
     ("sourcing/parts_index_refresh.py", "refresh"): "moves the validated downloaded parts index (a SQLite file) over the old one in the user's index directory, never a KiCad file; the target is refused inside a git repository or a KiCad project folder (issue 200)",
