@@ -13,6 +13,7 @@ import pytest
 
 from boardproof import ses_copper, write_layer
 from boardproof.toolsets import routing as routing_toolset
+from tests._fixture_copy import copy_fixture
 from tests.test_pcbnew_specctra import (
     FIXTURES,
     PROPOSE_TOOLS,
@@ -28,7 +29,7 @@ from tests._self_check_helpers import top_nodes
 def _hand_laid_board(tmp_path: Path, via_size: float = 0.8) -> Path:
     """``zone_obstacle`` with a hand-laid GND track (145,94)-(150,94) and a via at (152,94), page mm."""
     project = tmp_path / "proj"
-    shutil.copytree(FIXTURES / "zone_obstacle", project)
+    copy_fixture(FIXTURES / "zone_obstacle", project)
     board = project / "zone_obstacle.kicad_pcb"
     ox, oy = write_layer.load_pcb(board).board_origin
     track = {"start": [145 - ox, 94 - oy], "end": [150 - ox, 94 - oy], "width_mm": 0.25, "layer": "F.Cu", "net": "GND"}

@@ -771,7 +771,7 @@ def _keep_session(ses: Path) -> str | None:
     if not ses.is_file():
         return None
     try:
-        return shutil.copy(ses, Path(tempfile.mkdtemp(prefix="boardproof-session-")) / ses.name).__str__()
+        return str(shutil.copyfile(ses, Path(tempfile.mkdtemp(prefix="boardproof-session-")) / ses.name))
     except OSError:
         return None
 
@@ -1116,7 +1116,8 @@ def import_ses_with_kicad(snapshot: dict, ses_path: str | Path, work_dir: str | 
     except raw_geometry.RawGeometryError as exc:
         raise KicadSpecctraError(f"a net of the board or of the routed copy is unreadable: {exc}") from exc
     added_kinds = Counter(key[0] for key in raw["added"].elements())
-    origin = tuple(write_layer.load_pcb(base).board_origin)  # the frame of route_delta's specs
+    # The frame route_delta made the specs in; a wrong one matches no raw item and refuses.
+    origin = tuple(delta.get("original_board_origin") or (0.0, 0.0))
     compared = ses_copper.compare(
         [key for key in raw["added"].elements() if key[0] != "arc"], [key for key in before if key[0] != "arc"],
         delta["trace_specs"], delta["via_specs"], origin,
