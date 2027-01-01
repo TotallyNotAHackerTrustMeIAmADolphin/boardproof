@@ -22,7 +22,7 @@ from typing import Any
 import shapely
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import _self_check, alignment_offsets, checkpoint, connector_pin_labels, copper_width_compare, decoupling_copper, edge_loops, footprint_flip, kicad_cli, outline_shape, output_detail, placement_anchor, raw_geometry, reference_text_placement, rule_files, spec_check, write_layer
+from boardproof import _self_check, alignment_offsets, checkpoint, connector_pin_labels, copper_width_compare, decoupling_copper, edge_loops, footprint_flip, kicad_cli, net_propagation, outline_shape, output_detail, placement_anchor, raw_geometry, reference_text_placement, rule_files, spec_check, write_layer
 from boardproof.testpoint_placement import CHECK_SENTENCE as TESTPOINT_CHECK_SENTENCE
 from boardproof.krt_decoupling_placement import SENTENCE as DECOUPLING_PLACEMENT_SENTENCE
 from boardproof.passive_distance import DEFAULT_MAX_DISTANCE_MM as PASSIVE_DEFAULT_MAX_DISTANCE_MM
@@ -538,9 +538,9 @@ def _error_on_failure(fn):
     return wrapper
 
 
-def _drc_counts(path: Path) -> dict:
+def _drc_counts(path: Path, root: Any = None) -> dict:
     """One kicad-cli DRC run as counts, a measurement and not a verdict; a run that cannot happen says so."""
-    from boardproof import drc_limits, kicad_cli
+    from boardproof import drc_limits, kicad_cli, net_propagation
 
     try:
         kicad_cli.ensure_kicad_cli_on_path()
@@ -548,6 +548,7 @@ def _drc_counts(path: Path) -> dict:
         violations = report.get("violations", [])
         cut = sorted(drc_limits.truncated_codes(report))
         return {
+            **net_propagation.warning_fields(net_propagation.board_check(path, root=root), "0 errors"),
             "violation_count": len(violations),
             "error_count": sum(1 for v in violations if str(v.get("severity", "")).lower() == "error"),
             "unconnected_count": len(report.get("unconnected_items", [])),
@@ -1732,7 +1733,7 @@ def build(mcp: MCPServer) -> list[str]:
                         "reason": "the board changed since the proposal: " + "; ".join(problems) + "; nothing was moved. Propose again.",
                         **fields}
             write_layer.check_writable(path)  # before the token is spent: closing KiCad makes it usable again
-            drc_before = _drc_counts(path)
+            drc_before = _drc_counts(path, root)
             if (stale := checkpoint.binding_refusal(path, state)) is not None:  # as late as it can be: after that DRC
                 return {**stale, **fields}
             _PENDING_PLACEMENTS.pop(revision_token, None)
@@ -1754,9 +1755,12 @@ def build(mcp: MCPServer) -> list[str]:
             placement_anchor.collision_report(root, after_root, set(proposed), path), detail)
         copper = decoupling_copper.of_change(path, root, after_root, set(proposed),
                                              check=check_copper, detail=detail)
-        return {"status": decoupling_copper.INCOMPLETE if decoupling_copper.damaged(copper) else "confirmed", **copper,
+        drc_after = _drc_counts(path, after_root)
+        damaged = decoupling_copper.damaged(copper) or "net_warning" in drc_after
+        why = {"reason": f"drc_after: {drc_after['net_warning']}"} if "net_warning" in drc_after else {}
+        return {"status": decoupling_copper.INCOMPLETE if damaged else "confirmed", **why, **copper,
                 "applied": list(proposed.keys()), **collision, "drc_before": drc_before,
-                "drc_after": _drc_counts(path), "note": GATE_NOTE, **fields}
+                "drc_after": drc_after, "note": GATE_NOTE, **fields}
 
     mcp.add_tool(
         place_footprints,
@@ -1879,7 +1883,7 @@ def build(mcp: MCPServer) -> list[str]:
     mcp.add_tool(
         confirm_placement_optimization,
         name="confirm_placement_optimization",
-        description=("Apply a previously proposed placement optimization by its revision_token. Consumes the token. Measures the proposal again against the board as it is now (a footprint locked since, outside the outline, in a slot or overlapping another courtyard refuses with the token kept), writes each footprint's position and angle (pad, text and property angles turn with it; the reloaded file must hold exactly that, else the write is refused and the board file is untouched), then reports kicad-cli DRC counts before and after (drc_before, drc_after) as measurements; those two runs are not the acceptance gate. Run pcb_check_placement afterwards. Only a verify_board PASS is a verdict on a board." + " " + write_layer.LOCK_SENTENCE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count, every one with detail=true." + " " + checkpoint.BINDING_SENTENCE + " " + _COPPER_RULE),
+        description=("Apply a previously proposed placement optimization by its revision_token. Consumes the token. Measures the proposal again against the board as it is now (a footprint locked since, outside the outline, in a slot or overlapping another courtyard refuses with the token kept), writes each footprint's position and angle (pad, text and property angles turn with it; the reloaded file must hold exactly that, else the write is refused and the board file is untouched), then reports kicad-cli DRC counts before and after (drc_before, drc_after) as measurements; those two runs are not the acceptance gate. " + net_propagation.FIGURES_SENTENCE + " Each comparison is one more kicad-cli run with a zone refill, and a net_warning in drc_after makes the status incomplete. Run pcb_check_placement afterwards. Only a verify_board PASS is a verdict on a board." + " " + write_layer.LOCK_SENTENCE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count, every one with detail=true." + " " + checkpoint.BINDING_SENTENCE + " " + _COPPER_RULE),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
     mcp.add_tool(

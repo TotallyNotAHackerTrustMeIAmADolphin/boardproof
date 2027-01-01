@@ -137,7 +137,9 @@ def test_a_rules_file_that_is_not_read_in_full_is_named_and_no_rule_is_stated(
     reasons["pcb_get_design_rules"] = read["reason"]
 
     drc = tools("pcb_run_drc")(str(board), manufacturer="jlcpcb")
-    assert drc["status"] == ("incomplete" if fault in UNREAD_SEVERITIES else "complete")
+    uncopied = fault == "a dangling link"  # issue 927: the project is not copied, so the nets are not compared
+    assert drc["status"] == ("incomplete" if fault in UNREAD_SEVERITIES or uncopied else "complete")
+    assert (drc["net_comparison"]["status"] == "not_compared") is uncopied
     if fault in UNREAD_SEVERITIES:
         [cause] = drc["incomplete_reasons"]
         assert UNREAD_SEVERITIES[fault] in cause, cause

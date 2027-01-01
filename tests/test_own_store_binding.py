@@ -302,7 +302,7 @@ def test_an_edit_made_during_the_confirms_own_drc_run_is_not_written_over(tmp_pa
     pcb = _board(tmp_path, chips, [("R1", "1206", 30, 30)])
     proposal = _propose_placement(tools, pcb, monkeypatch, "placement_optimization")
 
-    def drc_counts(_path):
+    def drc_counts(_path, _root=None):
         _write_rules(pcb)
         return {}
 

@@ -52,9 +52,28 @@ INSTRUCTIONS = (
     "- Change a value and update the board: set_properties on the schematic, then propose_schematic_import "
     "with update_fields, confirm_schematic_import, and propose_apply_revision with confirm_apply_revision "
     "to put the new revision into the project.\n"
-    "- Route a board: propose_route_with_retry, confirm_route, verify_board. "
-    "load_toolset routing says in `routers` which router can run here.\n"
+    "- Route a board (asked to route by hand, route by hand): place first; where needed lay and lock critical nets by hand; propose_route_with_retry "
+    "and confirm_route for the bulk; finish by hand; "
+    "verify_board. load_toolset routing says in `routers` which router can run here.\n"
+    "The goal of every routing is an aesthetic board with tracks of one direction bundled. A router result with "
+    "0 open nets and 0 DRC errors is the start of the hand work, not its end: load_toolset routing, diagnostics and "
+    "verification, redraw area by area and look at a picture of each. Running router after router, or writing one, "
+    "instead is the known mistake.\n"
     "For anything else: list_toolsets, then load_toolset (it takes a list of names)."
+)
+
+
+# In the answer of load_toolset routing, which an agent reads before its first track (issue 922).
+HOW_TO_ROUTE = (
+    "Aim for an aesthetic board with tracks of one direction bundled. Asked to route by hand, route by hand. Else the "
+    "router does the bulk; nets that must lie in a certain way are laid by hand before it and locked (add_traces "
+    "locked, or lock_copper). Then finish by hand: a result with 0 open nets and 0 DRC errors is the "
+    "start of that, not the end, and more router runs or a router of your own are the known mistake. Per area: "
+    "query_board_window, add_traces (board-local: subtract origin_mm), pcb_run_drc (load_toolset verification), "
+    "render_board_routing (load_toolset diagnostics), and open the picture before the next area. To redraw: "
+    "propose_track_window_clear and propose_via_edits (page mm, not board-local; confirm_track_edit; unlock with "
+    "lock_copper locked=false first). Pictures judge how "
+    "it looks, the checks whether it is right: only a verify_board PASS says so."
 )
 
 
@@ -1120,9 +1139,9 @@ def _register_all_toolsets(registry: ToolsetRegistry) -> None:
     else:
         registry.register(
             "routing",
-            "Track/via placement and a checkpointed Freerouting autorouting proposal (real local subprocess, review required before applying) -- no routing tool gives a verdict: only verify_board does; load_toolset says which router can run here",
+            "Tracks and vias: a checkpointed autorouting proposal for the bulk (real local subprocess, review required before applying), then finishing by hand (add_traces, area by area; look with render_board_routing of the diagnostics toolset) -- no routing tool gives a verdict: only verify_board does; load_toolset says which router can run here",
             routing_toolset.build,
-            status=lambda: {"routers": routing_toolset.router_state()},
+            status=lambda: {"how_to_route": HOW_TO_ROUTE, "routers": routing_toolset.router_state()},
         )
 
     try:

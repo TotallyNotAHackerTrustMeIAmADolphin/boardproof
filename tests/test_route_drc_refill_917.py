@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import checkpoint, kicad_cli, write_layer
+from boardproof import checkpoint, kicad_cli, net_propagation, write_layer
 from boardproof.routers import kicad_routing_tools as krt
 from boardproof.toolsets import routing
 
@@ -70,14 +70,16 @@ def _propose(pcb: Path, **more: Any) -> dict:
 
 
 def _no_refill(monkeypatch: pytest.MonkeyPatch) -> None:
-    real = kicad_cli.run_drc
+    def run(path: Any) -> tuple:
+        raise kicad_cli.KicadCliError("the refill failed")
 
-    def run(path: Any, **kwargs: Any) -> dict:
-        if kwargs.get("refill_zones"):
-            raise kicad_cli.KicadCliError("the refill failed")
-        return real(path, **kwargs)
+    monkeypatch.setattr(net_propagation, "drc_with_comparison", run)
 
-    monkeypatch.setattr(kicad_cli, "run_drc", run)
+
+def _fake_report(monkeypatch: pytest.MonkeyPatch, report: dict) -> None:
+    """The counted report replaced; the net comparison of that run found nothing (issue 927)."""
+    clean = {"status": "complete", "net_differences": 0}
+    monkeypatch.setattr(net_propagation, "drc_with_comparison", lambda _path: (dict(report), clean))
 
 
 def test_the_stored_fill_alone_reports_errors_the_refill_does_not(tmp_path: Path) -> None:
@@ -160,7 +162,7 @@ def test_a_confirm_whose_refill_fails_is_incomplete(tmp_path: Path, monkeypatch:
 def test_a_report_without_its_lists_is_not_a_clean_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, report: dict) -> None:
     pcb = _board(tmp_path)
     token = _parked(pcb, *ACROSS)
-    monkeypatch.setattr(kicad_cli, "run_drc", lambda *_a, **_k: report)
+    _fake_report(monkeypatch, report)
     done = _tools()["confirm_route"](str(pcb), token)
     assert done["status"] == "incomplete" and done["drc_after"]["status"] == "incomplete", done
 
@@ -172,7 +174,7 @@ def _report(clearance_errors: int = 0) -> dict:
 def test_a_count_at_kicads_limit_is_named_at_least(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     pcb = _board(tmp_path)
     token = _parked(pcb, *ACROSS)
-    monkeypatch.setattr(kicad_cli, "run_drc", lambda *_a, **_k: _report(499))
+    _fake_report(monkeypatch, _report(499))
     done = _tools()["confirm_route"](str(pcb), token)
     for key in ("drc_before", "drc_after"):
         assert done[key]["error_count"] == 499 and "at least" in done[key]["at_least"], done
@@ -182,7 +184,7 @@ def test_a_count_at_kicads_limit_is_named_at_least(tmp_path: Path, monkeypatch: 
 def test_a_count_below_the_limit_is_not(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     pcb = _board(tmp_path)
     token = _parked(pcb, *ACROSS)
-    monkeypatch.setattr(kicad_cli, "run_drc", lambda *_a, **_k: _report(498))
+    _fake_report(monkeypatch, _report(498))
     done = _tools()["confirm_route"](str(pcb), token)
     assert "at_least" not in done["drc_after"], done
 
@@ -194,7 +196,7 @@ def test_an_error_is_what_the_gate_calls_one(tmp_path: Path, monkeypatch: pytest
              {"type": "silk_overlap", "severity": "warning"},
              {"type": "silk_overlap", "severity": "error", "excluded": True},  # the gate has no waivers
              {"type": "silk_overlap"}]  # no severity: not known to be harmless
-    monkeypatch.setattr(kicad_cli, "run_drc", lambda *_a, **_k: {"violations": found, "unconnected_items": []})
+    _fake_report(monkeypatch, {"violations": found, "unconnected_items": []})
     done = _tools()["confirm_route"](str(pcb), token)
     assert done["drc_after"]["error_count"] == 3 and done["drc_after"]["violation_count"] == 4, done
 
@@ -202,7 +204,7 @@ def test_an_error_is_what_the_gate_calls_one(tmp_path: Path, monkeypatch: pytest
 def test_lists_of_another_type_are_not_a_clean_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     pcb = _board(tmp_path)
     token = _parked(pcb, *ACROSS)
-    monkeypatch.setattr(kicad_cli, "run_drc", lambda *_a, **_k: {"violations": {}, "unconnected_items": {}})
+    _fake_report(monkeypatch, {"violations": {}, "unconnected_items": {}})
     done = _tools()["confirm_route"](str(pcb), token)
     assert done["status"] == "incomplete" and "error_count" not in done["drc_after"], done
 

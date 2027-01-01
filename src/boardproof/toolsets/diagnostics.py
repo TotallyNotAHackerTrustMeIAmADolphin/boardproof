@@ -318,7 +318,7 @@ def build(mcp: MCPServer) -> list[str]:
         one_picture_per_layer: bool = False, net_names: bool = True, dpi: int | Literal["auto"] | None = None, detail: bool = False,
         tile_mm: float | list[float] | None = None, tile_overlap_mm: float | None = None,
     ) -> dict:
-        """Render the routing of a board without its pours as PNGs: half transparent tracks, a dot at each track end, net names.
+        """Look at the tracks while routing by hand: the board without its pours as PNGs, half transparent tracks, a dot at each track end, net names.
 
         regions: a list of [x1, y1, x2, y2] in the board's own millimetres, each touching the board; none: the whole board.
         layers: copper layer names; none: all. one_picture_per_layer: a PNG per layer instead of all in one. dpi: 50-2400 or "auto". detail: the lists in full.
@@ -334,7 +334,8 @@ def build(mcp: MCPServer) -> list[str]:
         render_board_routing,
         name="render_board_routing",
         description=(
-            "Render the routing of a PCB WITHOUT its pours as PNGs, to see what the pours hide in render_board_region: doubled "
+            "The tool to look at the tracks while routing by hand: renders the routing of a PCB WITHOUT its pours as PNGs; open the "
+            "picture of one area before you lay the next. It shows what the pours hide in render_board_region: doubled "
             "tracks, small steps, leftover pieces. Tracks and arcs are half transparent in KiCad's default colour of their layer (two on "
             "top of each other look darker), with a dot at every track end, the pads, the vias with their holes (plated "
             "through pads and through vias grey; a blind, buried or micro via, or an unplated pad on several layers, in the colours "

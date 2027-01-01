@@ -343,7 +343,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import programs, board_frame, board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, decoupling_copper, copper_width_compare, dangling_copper as _dangling_copper, drc_limits, guided_route as _guided_route, jog_straightening as _jog_straightening, kept_nets, kicad_cli, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, placement_anchor, raw_geometry, report_nets, rule_files, spec_check, track_edit as _track_edit, track_lock, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
+from boardproof import programs, board_frame, board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, decoupling_copper, copper_width_compare, dangling_copper as _dangling_copper, drc_limits, guided_route as _guided_route, jog_straightening as _jog_straightening, kept_nets, kicad_cli, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, placement_anchor, placement_quality, raw_geometry, report_nets, rule_files, spec_check, track_edit as _track_edit, track_lock, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
 from boardproof.routers import kicad_routing_tools as krt_backend
 from boardproof.toolsets import verification
 
@@ -1729,9 +1729,11 @@ ZONE_FILL_NOTE = (
 def _refilled_report(pcb_path: str | Path) -> dict:
     """One kicad-cli DRC of ``pcb_path`` with the zones refilled in memory, never saved (issue 917: against the
     stored fills new copper counts as errors that a refill removes). Call it on a scratch copy. Raises when KiCad
-    did not run or the report lacks a list, so that an unread board never counts as clean."""
+    did not run or the report lacks a list, so that an unread board never counts as clean. ``net_comparison``
+    (``net_propagation.board_check``) comes from the same run (issue 927)."""
     kicad_cli.ensure_kicad_cli_on_path()
-    report = kicad_cli.run_drc(pcb_path, refill_zones=True)
+    report, comparison = net_propagation.drc_with_comparison(pcb_path)
+    report["net_comparison"] = comparison
     for key in ("violations", "unconnected_items"):
         if not isinstance(report.get(key), list):
             raise kicad_cli.KicadCliError(f"the DRC report holds no list of {key}")
@@ -1746,6 +1748,7 @@ def _drc_counts(report: dict) -> dict:
     violations = report["violations"]
     cut = sorted(drc_limits.truncated_codes(report))
     return {
+        **net_propagation.warning_fields(report["net_comparison"], "0 errors"),
         "violation_count": len(violations),
         "error_count": sum(1 for v in violations if verify_board._severity_class(v) == "error"),
         "unconnected_count": len(report["unconnected_items"]),
@@ -3288,6 +3291,10 @@ def build(mcp: MCPServer) -> list[str]:
         `freerouting_log.java` names the path, where it was found and its version; when nothing is
         found the reason lists the places searched.
 
+        A proposal carries `placement_quality`, a warning about the board before the route that
+        changes no verdict: supply pins without a capacitor within 3 mm and passives far from the
+        pin they serve. With findings it says `before_routing`: repair the placement first.
+
         The DSN is exported by pcbnew with the net classes of the project: pcbnew applies ONE class
         width to every net of a class, so give supply nets their own net class to get their own
         width. The SES is imported into a copy that keeps locked tracks. Only the two-class clearances of
@@ -3406,6 +3413,8 @@ def build(mcp: MCPServer) -> list[str]:
             )
             if zone_obstacle_warning:
                 result.setdefault("zone_obstacle_warning", zone_obstacle_warning)
+            if "revision_token" in result:
+                result["placement_quality"] = placement_quality.block(path, route=True)
             return result
 
         attempts: list[dict] = []
@@ -3506,6 +3515,7 @@ def build(mcp: MCPServer) -> list[str]:
         best_record = attempts[best["attempt"] - 1]
         result = {
             "status": "pending_confirmation",
+            "placement_quality": placement_quality.block(path, route=True),
             "backend": "freerouting",
             "revision_token": token,
             "best_attempt": best["attempt"],
@@ -3656,6 +3666,8 @@ def build(mcp: MCPServer) -> list[str]:
                       if counts.get("status") == "incomplete"]
         if unmeasured:
             confirmed.update(status="incomplete", reason="the route was applied, but not measured: " + "; ".join(unmeasured))
+        elif "net_warning" in drc_after:
+            confirmed.update(status="incomplete", reason=f"the route was applied, but drc_after: {drc_after['net_warning']}")
         if locked and any(write_check["duplicates_skipped"].values()):
             reason = "some of the route is already on the board, was not written and so is not locked: lock it with lock_copper"
             confirmed.update(status="incomplete", reason="; ".join(filter(None, (confirmed.get("reason"), reason))))
@@ -3752,7 +3764,8 @@ def build(mcp: MCPServer) -> list[str]:
             "zones refilled, give drc_before (the board's own findings) and drc_after: violation_count, "
             "error_count, unconnected_count, short_count; at_least names lists KiCad cut off. No refill is "
             "written (zone_fill_note: run propose_zone_refill). If a run fails the status is incomplete and "
-            "the route stays applied. "
+            "the route stays applied. " + net_propagation.FIGURES_SENTENCE + " With a net_warning in drc_after the "
+            "status is incomplete. "
             "These runs are not the acceptance gate: run verify_board on the board, and only its "
             "PASS may be reported as routed or done. A proposal flagged requires_acknowledgement is "
             "refused (token stays valid) unless acknowledge_router_flags=True. Flags: KRT "
@@ -3771,6 +3784,8 @@ def build(mcp: MCPServer) -> list[str]:
         propose_route_with_retry,
         description=(
             rule_files.SENTENCE + " "
+            "A proposal carries placement_quality, a warning on capacitors and passives placed far from their pins; "
+            "with findings its before_routing says to repair the placement before routing. "
             "Diagnose-and-retry autorouting: run the chosen backend (freerouting, default, or "
             "kicad_routing_tools -- ~50x faster, routes .kicad_pcb directly), score against real "
             "kicad-cli DRC against the board's ORIGINAL rules (never the router's own score), "
@@ -3778,6 +3793,7 @@ def build(mcp: MCPServer) -> list[str]:
             "attempts), and propose the best-scoring attempt -- does NOT modify the board. Every count is from "
             "a DRC with the zones refilled on a scratch copy; drc_before holds the board's own findings before "
             "the route, and at_least marks counts at KiCad's list limit. If drc_before cannot be measured, the call is incomplete with no token. "
+            + net_propagation.FIGURES_SENTENCE + " "
             "escalation='board' (default) pins the board's own rules as a hard floor; 'fab' is an "
             "explicit opt-in to relax them and is graded for manufacturability against `manufacturer`; "
             "`config_id` picks the fab's rule set by name (required for eurocircuits); config_id applies "
