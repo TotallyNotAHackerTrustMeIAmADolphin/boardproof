@@ -4,12 +4,13 @@ Toolset: `routing`. Skill: [kicad-pcb](../../.claude/skills/kicad-pcb/SKILL.md).
 facts are in [docs/known-facts/routing.md](../known-facts/routing.md); the measured ladder results are in
 [docs/TESTING.md](../TESTING.md). A routing run is not done until [Done means PASS](done-means-pass.md).
 
-## By hand first
+## The order: router for the bulk, then by hand
 
-The goal from the first track on: an aesthetic board, with tracks of one direction run together as bundles (checkable terms:
-[kicad-route-finishing](../../.claude/skills/kicad-route-finishing/SKILL.md), "The two goals"). Tracks are laid by hand, area by area,
-and `render_board_routing` shows each area before the next; a router gives a sketch or does the slow rest. The loop is in the
-[kicad-pcb](../../.claude/skills/kicad-pcb/SKILL.md) skill, item 3.
+The goal for the whole routing: an aesthetic board, with tracks of one direction run together as bundles (checkable terms:
+[kicad-route-finishing](../../.claude/skills/kicad-route-finishing/SKILL.md), "The two goals"). Placement that allows it comes first.
+A router does the bulk; nets that must lie in a certain way are laid by hand before it and locked, where that is needed. Finishing
+by hand, area by area with a `render_board_routing` picture of each, is part of every routing: a router result with 0 open nets and
+0 DRC errors is where it starts. The loop is in the [kicad-pcb](../../.claude/skills/kicad-pcb/SKILL.md) skill, item 3.
 
 ## Inspecting a routing (in order)
 

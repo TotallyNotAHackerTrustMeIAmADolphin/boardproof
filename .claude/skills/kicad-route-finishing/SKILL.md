@@ -20,7 +20,7 @@ Every claim here is experience from one 2-layer board, so take the order as a de
 
 ## The two goals
 
-They hold from the first track of a hand routing on, not only when finishing (`kicad-pcb`, item 3).
+They hold for the whole routing, and this finishing by hand is part of every routing, not an extra (`kicad-pcb`, item 3).
 
 1. **Lay tracks that run in the same direction close together (bundles).** Checkable: parallel tracks of one direction on one layer share one fixed pitch and run side by side; a track that leaves its bundle without a reason (a pad, a via, a crossing) is an outlier and is listed with its reason or fixed.
 2. **Make the board aesthetic.** Checkable, all at once: straight runs; bends at 45 degrees; constant width along a run; vias, test points and repeated cells on a line or grid; parts aligned; no stubs; no hooks (U-turns); no small steps before a pad or via unless forced.

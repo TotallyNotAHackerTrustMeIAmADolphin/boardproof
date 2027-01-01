@@ -1,10 +1,10 @@
-# Routing: by hand first, then router backends and the necked label
+# Routing: router for the bulk, hand work to finish, and the necked label
 
 Part of the `kicad-pcb` skill (SKILL.md beside this file; the item numbers are its numbers). Read before you route.
 
-**Make the board aesthetic, and run tracks of one direction together as bundles**, from the first track on, in the checkable terms of `kicad-route-finishing`, "The two goals". Route by hand, area by area (SKILL.md, item 3). `render_board_routing` is the eye for hand routing: open its picture after each area. Pictures judge how it looks and where to go next; the checks (DRC, and for the verdict only `verify_board`) judge whether it is right.
+**Make the board aesthetic, and run tracks of one direction together as bundles**, for the whole routing, in the checkable terms of `kicad-route-finishing`, "The two goals". The router does the bulk; finishing by hand, area by area, is a fixed part of every routing (SKILL.md, item 3). `render_board_routing` is the eye for hand routing: open its picture after each area. Pictures judge how it looks and where to go next; the checks (DRC, and for the verdict only `verify_board`) judge whether it is right.
 
-The rest is for a router (a sketch, or a fallback for the slow rest) and for the necked label.
+The rest of this file is about the router and the necked label.
 
 3a. **Autorouting is a checkpoint, not a step.** `propose_route_with_retry` returns a `revision_token` and writes nothing; `confirm_route` applies it and runs the real DRC before and after on a scratch copy with the zones refilled, returning `drc_before` (the board's own findings) and `drc_after`; no refill is written, so run `propose_zone_refill` on a board with zones. Read that block after every confirm: autorouter output can look fine and be wrong. Freerouting's multi-threaded optimizer generates clearance violations (we force `-mt 1`), and `traces_applied > 0` is not success. A clean `drc_after` is necessary but still not "done" (see step 7). **Never trust either backend's own self-reported score for ranking a retry** — Freerouting's log and KiCadRoutingTools' `JSON_SUMMARY` have both been observed disagreeing with real DRC on the same board (a better-scoring config with more real shorts than a worse-scoring one); `propose_route_with_retry` always re-grades every attempt with real `kicad-cli` DRC before picking a winner, and so should you if you're comparing runs by hand.
 
