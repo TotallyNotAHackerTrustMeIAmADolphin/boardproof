@@ -446,8 +446,8 @@ def _not_clean(drc: dict, copper: dict) -> list[str]:
         why.append(f"{len(drc['new_errors'])} new DRC error or dangling-copper finding(s) (drc.new_errors)")
     if drc["opened"]:
         why.append("a connection opened or may have on " + ", ".join(sorted({o["net"] for o in drc["opened"]})) + " (drc.opened)")
-    if copper.get("copper_hits"):
-        why.append("the copper check found shorts or clearance faults (copper_hits)")
+    if any((copper.get("copper_counts") or {}).values()):
+        why.append("the copper check found shorts or clearance faults (copper_counts)")
     if copper and copper["copper_check"]["status"] != "complete":
         why.append("the quick copper check is not complete (copper_check); KiCad's DRC above judged the board")
     return why
@@ -536,7 +536,7 @@ def _plan_on_copy(src: Path, tmp: Path, out_dir: Path, before: Any, moves: list[
     # the board before, without what goes: what is left has to match item by item
     left = write_layer.load(base)
     _without(left, plan)
-    copper = decoupling_copper.of_change(src, left, final, moved, check=True)
+    copper = decoupling_copper.of_change(src, left, final, moved)  # counts; the lists are in the file it names
 
     measured_before = guided_route._measure(base, drc)
     measured_after = guided_route._measure(work, drc)
@@ -556,7 +556,7 @@ def _plan_on_copy(src: Path, tmp: Path, out_dir: Path, before: Any, moves: list[
         "moved": _poses(before, final, [str(m["reference"]) for m in moves], origin),
         "drawn": {k: drawn[k] for k in ("added", "tracks", "pin_tracks", "duplicates_skipped") if k in drawn},
         "vias": [{**v, "at": _local(v["at"], origin)} for v in new_vias],
-        **{k: v for k, v in copper.items() if k != "zone_refill"},
+        **{k: v for k, v in copper.items() if k not in ("zone_refill", "zone_refill_count")},  # the confirm refills
         "drc": judged,
         "nets": {net: {"before": figures_before[net], "after": figures_after[net]} for net in sorted(nets)},
     }

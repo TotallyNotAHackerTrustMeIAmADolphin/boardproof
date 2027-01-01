@@ -1,6 +1,8 @@
 [read_only_tool_writes.propose_part_move]
-reason = "Issue 933: copies the project twice into a TemporaryDirectory (checkpoint.copy_project) and runs the existing tools on the second copy (place_footprints, add_traces, via_edit's plan, write_layer.save), then guided_route's DRC proof on both; the picture is a PNG in the server's own temporary folder. The folder of the copies is removed when the call ends and the board's own files are never written (tests/test_part_move_933.py::test_a_turned_part_gets_its_tracks_again_in_one_propose_and_one_confirm compares the source bytes)."
+reason = "Issue 933: copies the project twice into a TemporaryDirectory (checkpoint.copy_project) and runs the existing tools on the second copy (place_footprints, add_traces, via_edit's plan, write_layer.save), then guided_route's DRC proof on both; the picture is a PNG in the server's own temporary folder, as are the full copper lists (output_detail.keep_complete). The folder of the copies is removed when the call ends and the board's own files are never written (tests/test_part_move_933.py::test_a_turned_part_gets_its_tracks_again_in_one_propose_and_one_confirm compares the source bytes)."
 reaches = [
+    "output_detail.py | _write_complete | write_text",
+    "output_detail.py | _write_complete | os.replace",
     "copper_width_compare.py | _limited | write_text",
     "copper_width_compare.py | _limited | open",
     "placement_view.py | render_board_placement | write_bytes",

@@ -189,7 +189,7 @@ def test_a_turned_part_gets_its_tracks_again_in_one_propose_and_one_confirm(tool
     assert proposal["revision_token"] and pcb.read_bytes() == before and not (tmp_path / "out" / "b.kicad_pcb").exists(), proposal
     assert {net: [r["uuid"] for r in rows] for net, rows in proposal["removed"].items()} == {f"N{k}": [_uuid(k)] for k in range(1, 5)}
     assert proposal["status"] == "proposed", proposal["reason"]
-    assert proposal["drc"]["new_errors"] == [] and proposal["drc"]["open_links"]["after"] == {} and proposal["copper_hits"] == {}
+    assert proposal["drc"]["new_errors"] == [] and proposal["drc"]["open_links"]["after"] == {} and not any(proposal["copper_counts"].values())
     assert proposal["nets"]["N1"]["before"]["length_mm"] == 6.0 and proposal["nets"]["N1"]["after"]["length_mm"] > 12
     assert Path(proposal["picture"]["png"]).is_file()
     done = tools["confirm_part_move"](str(pcb), proposal["revision_token"])
@@ -310,9 +310,9 @@ def test_a_pad_known_only_as_a_box_refuses(tmp_path, monkeypatch):
 
 def test_each_reason_keeps_an_answer_from_being_clean():
     drc = {"new_errors": [], "opened": []}
-    whole = {"copper_check": {"status": "complete"}, "copper_hits": {}}
+    whole = {"copper_check": {"status": "complete"}, "copper_counts": {"shorts": 0}}
     assert part_move._not_clean(drc, whole) == []
-    assert part_move._not_clean(drc, whole | {"copper_hits": {"U1": [1]}})
+    assert part_move._not_clean(drc, whole | {"copper_counts": {"shorts": 1}})
     assert part_move._not_clean(drc, whole | {"copper_check": {"status": "incomplete"}})
 
 
