@@ -450,3 +450,6 @@ def test_bare_supply_pads_are_said_in_the_summary_as_pads(tmp_path: Path) -> Non
     board = _board(tmp_path / "s.kicad_pcb", PARTS, {**NETS, "+5V": ["U1.7"]})
     summary = _render(board, tmp_path / "out")["summary"]
     assert "1 supply pad(s) have no capacitor to measure" in summary and "supply_pads_without" not in summary
+    assert "1 supply pad(s)" in _render(board, tmp_path / "out", compare_to=str(board))["summary"]
+    narrow = _render(board, tmp_path / "out", regions=[[0, 0, 5, 40]], dpi=100)["images"][0]
+    assert narrow["width_px"] >= 12 + placement_view.view._font(13).getlength(placement_view._LEGEND_CAPACITORS)

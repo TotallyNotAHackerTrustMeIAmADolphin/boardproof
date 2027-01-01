@@ -48,7 +48,7 @@ _RED, _MOVED, _KEEPOUT = (215, 0, 0), (90, 200, 0), (130, 0, 160)
 _SUPPLY, _GROUND = (225, 110, 0), (150, 150, 150)
 _SIGNALS = ((0, 90, 220), (0, 140, 60), (0, 140, 150), (110, 60, 200), (140, 90, 30), (120, 130, 0), (0, 60, 110), (190, 0, 150),
             (70, 110, 80), (60, 60, 160))
-_LEFT, _TOP, _STRIP_PX, _MIN_WIDTH = 46, 20, 80, 640  # the margins of the grid figures and the strip
+_LEFT, _TOP, _STRIP_PX, _MIN_WIDTH = 46, 20, 80, 670  # the margins of the grid figures and the strip
 _GRID_STEPS = (0.5, 1, 2, 5, 10, 20, 25, 50, 100, 200, 500)
 _MOVE_MM = 1e-3
 _BARE = "supply_pads_without_a_capacitor_to_measure"
@@ -695,7 +695,7 @@ def _summary(versions: list[dict], images: list[dict], not_drawn: list[dict], pr
         if count := sum(image[key] for image in images):
             lacking.append(f"{count} {what} without room (take regions or tile_mm)")
     picture = f"The pictures lack {', '.join(lacking)}." if lacking else "The pictures are good to use."
-    bare = sum(len(v["not_judged"].get(_BARE, [])) for v in versions)
+    bare = len(versions[0]["not_judged"].get(_BARE, []))  # of the board drawn, not added to the one compared
     if bare:
         picture += f" {bare} supply pad(s) have no capacitor to measure and no mark (see not_judged)."
     unjudged = sorted({check for v in versions for check in v["not_judged"] if check != _BARE})
