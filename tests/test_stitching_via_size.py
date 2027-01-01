@@ -29,9 +29,9 @@ def _board(tmp_path: Path, minimums: dict | None = None, rules: str | None = Non
         pro = pcb.with_suffix(".kicad_pro")
         data = json.loads(pro.read_text())
         data.setdefault("board", {}).setdefault("design_settings", {}).setdefault("rules", {}).update(minimums)
-        pro.write_text(json.dumps(data))
+        write_layer.save_project(data, pro)
     if rules is not None:
-        pcb.with_suffix(".kicad_dru").write_text("(version 1)\n" + rules + "\n")
+        write_layer.save_bytes(f"(version 1)\n{rules}\n".encode(), pcb.with_suffix(".kicad_dru"), verify=lambda _p: None)
     return pcb
 
 
