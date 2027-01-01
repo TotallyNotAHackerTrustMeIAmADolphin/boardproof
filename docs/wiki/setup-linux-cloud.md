@@ -62,8 +62,9 @@ left alone, with a warning. A file with exactly the text an earlier setup wrote 
   the client deferring tools (names only, `ToolSearch` listed): the four sets add 112 tools (29 to 141) and 2,109
   input tokens per session (22,044 to 24,153; the same in two runs each).
 - A client that does not defer tools sends every description and input schema: about 335,000 characters for the
-  112 tools, counted as JSON. That cost was not measured in tokens. Remove the `env` entry for such a client. The
-  setup then keeps the file as somebody else's.
+  112 tools, counted as JSON. That cost was not measured in tokens. For such a client set the value of
+  `BOARDPROOF_TOOLSETS` to `""` in the written file: the setup then keeps the file as somebody else's, with its
+  warning. Removing the `env` entry does not do that: the next setup run writes it again.
 
 - From the Claude Code documentation ([MCP](https://code.claude.com/docs/en/mcp), read 2026-12-25): a project
   entry wins over a user entry of the same name, and cloud sessions outside a project's threads load `.mcp.json`

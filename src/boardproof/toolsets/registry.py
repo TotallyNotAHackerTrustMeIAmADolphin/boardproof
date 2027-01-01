@@ -57,6 +57,7 @@ class _Toolset:
     at_start: tuple[str, ...] = ()  # tools of this set that are registered from the start (issue 849)
     status: Callable[[], dict] | None = None  # further keys of the load_toolset answer
     calls: list[tuple] | None = None  # what build() registered, kept for a set with tools at the start
+    listed: frozenset[str] = frozenset()  # tools a client has had in its list since the server's start
 
 
 class ToolsetRegistry:
@@ -130,6 +131,11 @@ class ToolsetRegistry:
                 self._unknown.append(name)
                 print(f"boardproof: {name!r}: {self._unknown_text()}", file=sys.stderr, flush=True)
 
+    def mark_start(self) -> None:
+        """Called once, after everything of the server's start is registered."""
+        for ts in self._toolsets.values():
+            ts.listed = frozenset(ts.registered_tools)
+
     def toolset_of(self, tool_name: str) -> str:
         """The toolset a loaded tool belongs to; ``core`` for the always-available tools."""
         for ts in self._toolsets.values():
@@ -157,12 +163,12 @@ class ToolsetRegistry:
     def next_step(self, names: list[str]) -> dict:
         """One line of the ``load_toolset`` answer: a client shows new tools only after the agent's next
         step, and an agent that searched at once found none (issue 942). The example is a tool of the
-        first loaded set in ``names`` that is not there from the start; without one, no line."""
+        first loaded set in ``names`` that was not listed since the server's start; without one, no line."""
         for name in names:
             ts = self._toolsets.get(name)
             if ts is None or not ts.loaded:
                 continue
-            example = next((tool for tool in ts.registered_tools if tool not in ts.at_start), None)
+            example = next((tool for tool in ts.registered_tools if tool not in ts.listed), None)
             if example is not None:
                 return {"next_step": (
                     "The tools of a loaded set appear with your next step: if they are not there then, make one "
@@ -185,5 +191,6 @@ class ToolsetRegistry:
             if tool_name not in ts.at_start:
                 self._mcp.remove_tool(tool_name)
         ts.registered_tools = list(ts.at_start)
+        ts.listed &= frozenset(ts.at_start)
         ts.loaded = False
         return {"status": "unloaded", "toolset": name, **({"kept": list(ts.at_start)} if ts.at_start else {})}

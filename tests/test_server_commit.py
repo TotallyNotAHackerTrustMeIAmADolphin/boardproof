@@ -53,9 +53,8 @@ def test_an_installed_copy_inside_a_checkout_is_unknown(tmp_path: Path) -> None:
     assert server_commit(installed) == "unknown"
 
 
-def test_a_folder_outside_any_repository_is_unknown(tmp_path: Path, monkeypatch) -> None:
+def test_a_folder_outside_any_repository_is_unknown(tmp_path: Path) -> None:
     (tmp_path / "__init__.py").write_text("", encoding="utf-8")
-    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
     assert server_commit(tmp_path) == "unknown"
 
 

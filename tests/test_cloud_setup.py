@@ -710,3 +710,16 @@ def test_no_mcp_file_for_the_root_folder_or_a_path_json_cannot_hold(tmp_path: Pa
     assert result.returncode == 0, result.stderr
     assert not (tmp_path / "out.json").exists()
     assert "MCP server for other repositories not installed" in result.stderr
+
+
+def test_the_documented_way_to_keep_the_board_sets_out_survives_a_new_setup(tmp_path: Path) -> None:
+    page = " ".join((ROOT / "docs" / "wiki" / "setup-linux-cloud.md").read_text(encoding="utf-8").split())
+    assert 'set the value of `BOARDPROOF_TOOLSETS` to `""`' in page
+    assert _whole(tmp_path)[0].returncode == 0
+    path = tmp_path / "work" / ".mcp.json"
+    mine = json.loads(path.read_text(encoding="utf-8"))
+    mine["mcpServers"]["boardproof"]["env"]["BOARDPROOF_TOOLSETS"] = ""
+    path.write_text(json.dumps(mine), encoding="utf-8")
+    result, _ = _whole(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(path.read_text(encoding="utf-8")) == mine

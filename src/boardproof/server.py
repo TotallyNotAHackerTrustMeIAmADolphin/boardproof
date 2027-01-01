@@ -561,6 +561,7 @@ def build_server() -> MCPServer:
         registry.load_toolset(name)
     registry.add_at_start(STARTER_TOOLS)
     registry.load_at_start(startup_names())
+    registry.mark_start()
 
     # Last, so it is the outermost wrapper of call_tool: every tool, sync or async, raising or not.
     # A local, anonymous call log (docs/ARCHITECTURE.md "Usage log"); off with BOARDPROOF_USAGE_LOG=off.

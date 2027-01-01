@@ -201,3 +201,41 @@ def test_the_instructions_say_when_loaded_tools_appear_and_that_no_own_client_is
     assert len(INSTRUCTIONS) < 2048
     assert "appear with your next step" in INSTRUCTIONS
     assert "write no client of your own and keep no saved tool list" in INSTRUCTIONS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("preloaded", "asked"), [
+    ("", "schematic"), ("", ["project", "routing"]), ("", ["manufacturing", "schematic"]),
+    ("placement,routing", ["placement", "sourcing"]), ("placement,routing", "routing")])
+async def test_the_example_is_never_a_tool_listed_at_the_start(monkeypatch, preloaded, asked):
+    """Finding it would prove nothing; without a new tool there is no line."""
+    monkeypatch.setenv("BOARDPROOF_TOOLSETS", preloaded)
+    async with Client(build_server(), mode="auto") as client:
+        start = {t.name for t in (await client.list_tools()).tools}
+        answer = await _load(client, asked)
+        new = {t.name for t in (await client.list_tools()).tools} - start
+        if new:
+            assert answer["next_step"].removeprefix(NEXT_STEP).removesuffix(".") in new
+        else:
+            assert "next_step" not in answer
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asked", ["project", "routing"])
+async def test_a_set_of_the_start_gets_the_line_again_once_unloaded_and_loaded(monkeypatch, asked):
+    monkeypatch.setenv("BOARDPROOF_TOOLSETS", "routing")
+    async with Client(build_server(), mode="auto") as client:
+        assert "next_step" not in await _load(client, asked)
+        await client.call_tool("unload_toolset", {"name": asked})
+        assert (await _load(client, asked))["next_step"].startswith(NEXT_STEP)
+
+
+@pytest.mark.asyncio
+async def test_the_commit_is_the_one_read_at_the_server_start(monkeypatch):
+    from boardproof import server_commit
+
+    monkeypatch.setattr(server_commit, "server_commit", lambda: "0123456789ab of 2027-01-01")
+    server = build_server()
+    monkeypatch.setattr(server_commit, "server_commit", lambda: "ba9876543210 of 2027-01-02")  # a later checkout
+    async with Client(server, mode="auto") as client:
+        assert (await _load(client, "verification"))["server_commit"] == "0123456789ab of 2027-01-01"
