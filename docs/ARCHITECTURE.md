@@ -103,6 +103,7 @@ The server (`server.py`) starts with a small set of tools and keeps the rest in 
 - `routing`, tracks, vias, zones and autorouting:
   - `propose_route_with_retry` with `backend="freerouting"|"kicad_routing_tools"`,
   - `confirm_route`,
+  - `lock_copper` (tracks, arcs and vias locked or unlocked by net, uuid or area; no router run moves the copper that is on the board, issue 920),
   - `diagnose_placement_congestion`,
   - and the pair `propose_dangling_copper_removal` / `confirm_dangling_copper_removal` (KiCad DRC `track_dangling` and `via_dangling` items, removed into a new revision, issue 246),
   - and `propose_track_window_clear` / `propose_track_end_moves` with one `confirm_track_edit` (remove the segments of a net inside a window, or move track ends in place, in page coordinates, issue 298),
