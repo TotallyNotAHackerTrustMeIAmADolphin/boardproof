@@ -343,7 +343,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import programs, board_frame, board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, decoupling_copper, copper_width_compare, dangling_copper as _dangling_copper, guided_route as _guided_route, jog_straightening as _jog_straightening, kicad_cli, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
+from boardproof import programs, board_frame, board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, decoupling_copper, copper_width_compare, dangling_copper as _dangling_copper, drc_limits, guided_route as _guided_route, jog_straightening as _jog_straightening, kicad_cli, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
 from boardproof.routers import kicad_routing_tools as krt_backend
 from boardproof.toolsets import verification
 
@@ -1679,6 +1679,8 @@ def _diagnose_routing(drc_summary: dict, status: dict, constraints: dict, freero
             if key in constraints
         },
         "freerouting_self_report": freerouting or {},
+        # the counts above come from lists KiCad cut off
+        **({"at_least": drc_summary["at_least"]} if "at_least" in drc_summary else {}),
     }
 
 
@@ -1687,19 +1689,72 @@ def _diagnose_routing(drc_summary: dict, status: dict, constraints: dict, freero
 # ---------------------------------------------------------------------------
 
 
-def _drc_summary(pcb_path: str | Path) -> dict:
-    from boardproof import kicad_cli
+ZONE_FILL_NOTE = (
+    "The DRC counts come from a run that refilled every zone fill on a scratch copy. No refill is "
+    "written to the board: its zones keep the fills they had, which may not fit the new copper; "
+    "propose_zone_refill refills them."
+)
 
+
+def _refilled_report(pcb_path: str | Path) -> dict:
+    """One kicad-cli DRC of ``pcb_path`` with the zones refilled in memory, never saved (issue 917: against the
+    stored fills new copper counts as errors that a refill removes). Call it on a scratch copy. Raises when KiCad
+    did not run or the report lacks a list, so that an unread board never counts as clean."""
     kicad_cli.ensure_kicad_cli_on_path()
-    report = kicad_cli.run_drc(pcb_path)
-    violations = report.get("violations", []) or []
-    unconnected = report.get("unconnected_items", []) or []
+    report = kicad_cli.run_drc(pcb_path, refill_zones=True)
+    for key in ("violations", "unconnected_items"):
+        if not isinstance(report.get(key), list):
+            raise kicad_cli.KicadCliError(f"the DRC report holds no list of {key}")
+    return report
+
+
+def _drc_counts(report: dict) -> dict:
+    """The counts of one report. An error is what the acceptance gate calls one (``verify_board``). ``at_least``
+    names the lists KiCad cut off at its limit (``drc_limits``)."""
+    from boardproof import verify_board
+
+    violations = report["violations"]
+    cut = sorted(drc_limits.truncated_codes(report))
     return {
-        "violations": violations,
         "violation_count": len(violations),
-        "unconnected_count": len(unconnected),
+        "error_count": sum(1 for v in violations if verify_board._severity_class(v) == "error"),
+        "unconnected_count": len(report["unconnected_items"]),
         "short_count": sum(1 for v in violations if v.get("type") in _SHORT_VIOLATION_TYPES),
+        **({"at_least": f"KiCad stops listing {', '.join(cut)} at its limit: a count that holds them means at least "
+                        "that many"} if cut else {}),
     }
+
+
+def _drc_summary(pcb_path: str | Path) -> dict:
+    """The counts of a trial board (a scratch copy), with its violations."""
+    report = _refilled_report(pcb_path)
+    return {"violations": report["violations"], **_drc_counts(report)}
+
+
+def _drc_before_route(board: Path, scratch: Path) -> dict:
+    """The counts of the board before the route, measured as the trial boards are: on a ``_trial_copy``."""
+    return _drc_counts(_refilled_report(_trial_copy(board, scratch)))
+
+
+def _drc_of_board(pcb_path: str | Path) -> dict:
+    """The counts of the user's board as it is, measured on a copy of its project as the gate makes it; a run
+    that cannot happen says so."""
+    from boardproof import verify_board
+
+    try:
+        with verify_board._graded_copy(Path(pcb_path)) as copy:
+            return _drc_counts(_refilled_report(copy))
+    except Exception as exc:  # noqa: BLE001 - a missing measurement is reported, never replaced by zero
+        return {"status": "incomplete", "reason": f"DRC with refilled zones could not run: {exc}"}
+
+
+def _comparison_note(attempts: list[dict]) -> dict:
+    """A warning for a proposal that ranked attempts by counts KiCad cut off."""
+    graded = [a["drc_summary"] for a in attempts if "drc_summary" in a]
+    if len(graded) < 2 or not any("at_least" in summary for summary in graded):
+        return {}
+    return {"comparison_note": "KiCad cut a list off at its limit in at least one attempt, so the counts there mean "
+                               "at least that many and the chosen attempt is not proven to have the fewest findings."}
 
 
 def _route_score(summary: dict) -> tuple[int, int, int]:
@@ -2389,6 +2444,10 @@ def _propose_with_kicad_routing_tools(
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         tmp_root = Path(tmp_dir)
+        try:
+            drc_before = _drc_before_route(path, tmp_root / "before")
+        except Exception as exc:  # noqa: BLE001 - without it no count can be told from the board's own
+            return _incomplete(f"DRC with refilled zones of the board before the route could not run, nothing routed: {exc}")
         overrides_path: Path | None = None
         if escalation == "board" and floors:
             overrides_path = krt_backend.write_fab_overrides(floors, tmp_root / "board_floor_overrides.txt")
@@ -2527,6 +2586,10 @@ def _propose_with_kicad_routing_tools(
             elif record["clearance_errors"] > min(a["clearance_errors"] for a in attempts if "error" not in a):
                 record["not_eligible"] = "more clearance errors than an earlier attempt"
                 continue
+            elif record["clearance_errors"] >= drc_limits.list_limit("clearance"):
+                record["not_eligible"] = ("KiCad cut its list of clearance errors off, so it is not proven that there "
+                                          "are no more than in an earlier attempt")
+                continue
             rank = _attempt_rank(score, record["router_flags"])
             if best is None or rank < best["_rank"]:
                 best = {"_score": score, "_rank": rank, "trace_specs": trace_specs, "via_specs": via_specs,
@@ -2561,7 +2624,10 @@ def _propose_with_kicad_routing_tools(
         "router_exit_status": best_record.get("router_exit_status"),
         "version_check": best_record.get("version_check"),
         "logged_parameters": best_record.get("logged_parameters"),
+        "drc_before": drc_before,
         "best_attempt_drc_summary": best_record.get("drc_summary"),
+        "zone_fill_note": ZONE_FILL_NOTE,
+        **_comparison_note(attempts),
         "best_attempt_diagnosis": best_record.get("diagnosis"),
         "clearance_policy": clearance_policy,
         "project_file_policy": (
@@ -3058,7 +3124,9 @@ def build(mcp: MCPServer) -> list[str]:
         Same checkpoint contract as propose_route_with_freerouting -- this
         NEVER writes to `pcb_path`. Refuses with project_file_missing, with either backend, unless a .kicad_pro of
         the board's own name beside it is readable and states the clearance of its Default net class. Every attempt routes and DRCs a throwaway
-        copy in a temp directory; only the best-scoring attempt's traces/vias
+        copy in a temp directory, with the zones refilled for the DRC (the
+        answer's `drc_before` counts the board before the route the same way);
+        only the best-scoring attempt's traces/vias
         become the pending proposal, applied only by a subsequent
         confirm_route call with the returned revision_token.
 
@@ -3212,6 +3280,10 @@ def build(mcp: MCPServer) -> list[str]:
             except KicadSpecctraError as exc:
                 other = _other_router("freerouting") if isinstance(exc, KicadPythonUnavailable) else ""
                 return _incomplete(f"KiCad's Specctra export failed: {exc}" + other, attempts=attempts)
+            try:
+                drc_before = _drc_before_route(path, tmp_root / "before")
+            except Exception as exc:  # noqa: BLE001 - without it no count can be told from the board's own
+                return _incomplete(f"DRC with refilled zones of the board before the route could not run, nothing routed: {exc}")
 
             for attempt_index in range(1, max_attempts + 1):
                 if attempt_index == 1:
@@ -3298,7 +3370,10 @@ def build(mcp: MCPServer) -> list[str]:
             "trace_count": len(best["trace_specs"]),
             "via_count": len(best["via_specs"]),
             "unrouted_nets_before": unrouted_before,
+            "drc_before": drc_before,
             "best_attempt_drc_summary": best_record.get("drc_summary"),
+            "zone_fill_note": ZONE_FILL_NOTE,
+            **_comparison_note(attempts),
             "best_attempt_diagnosis": best_record.get("diagnosis"),
             "router_flags": best["router_flags"],
             "requires_acknowledgement": bool(best["router_flags"]),
@@ -3320,9 +3395,10 @@ def build(mcp: MCPServer) -> list[str]:
         """Apply a previously-proposed autoroute result. Consumes the
         token -- a second confirm with the same token fails rather than
         re-applying.
-        Runs the real pcb_run_drc against the result before returning, so
-        the caller immediately knows whether the applied routing is
-        actually clean, not just "some traces got added".
+        Before and after the write it runs one kicad-cli DRC on a scratch copy
+        of the project with the zones refilled (drc_before: the board's own
+        findings; drc_after). The refill is not written to the board. With
+        either run failing the answer is `incomplete`, the route applied.
 
         acknowledge_router_flags: leave False (the default). A proposal whose
         propose result said `requires_acknowledgement: true` is REFUSED unless
@@ -3383,6 +3459,11 @@ def build(mcp: MCPServer) -> list[str]:
                 "router_flags": router_flags,
             }
 
+        drc_before = _drc_of_board(pcb_path)
+        if (stale := checkpoint.binding_refusal(pcb_path, proposal["bound"])) is not None:  # as late as it can be
+            _PENDING_ROUTES[revision_token] = entry
+            return stale
+
         try:
             before: Any = write_layer.load(pcb_path)
         except Exception as exc:  # noqa: BLE001 - kept for the net check, which then reports it unchecked
@@ -3399,26 +3480,22 @@ def build(mcp: MCPServer) -> list[str]:
         except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
             return {"status": "error", "reason": f"failed to apply proposed route: {exc}"}
 
-        from boardproof import kicad_cli
-
-        try:
-            kicad_cli.ensure_kicad_cli_on_path()
-            drc_report = kicad_cli.run_drc(pcb_path)
-            drc_summary = {
-                "violation_count": len(drc_report.get("violations", [])),
-                "unconnected_count": len(drc_report.get("unconnected_items", [])),
-            }
-        except Exception as exc:  # noqa: BLE001 - evidence-gated: applying succeeded even if the verify step didn't
-            drc_summary = {"status": "incomplete", "reason": f"applied but DRC could not run: {exc}"}
+        drc_after = _drc_of_board(pcb_path)
 
         confirmed = {
             "status": "confirmed",
             "traces_applied": len(proposal["trace_specs"]),
             "vias_applied": len(proposal["via_specs"]),
             "write_check": write_check,
-            "drc_after": drc_summary,
+            "drc_before": drc_before,
+            "drc_after": drc_after,
+            "zone_fill_note": ZONE_FILL_NOTE,
             "note": GATE_NOTE,
         }
+        unmeasured = [f"{key}: {counts['reason']}" for key, counts in (("drc_before", drc_before), ("drc_after", drc_after))
+                      if counts.get("status") == "incomplete"]
+        if unmeasured:
+            confirmed.update(status="incomplete", reason="the route was applied, but not measured: " + "; ".join(unmeasured))
         if router_flags:
             confirmed["router_flags_acknowledged"] = router_flags
         return net_propagation.with_net_check(confirmed, before, pcb_path)
@@ -3496,8 +3573,12 @@ def build(mcp: MCPServer) -> list[str]:
         confirm_route,
         description=(
             "Apply a previously-proposed autoroute (either backend) by its revision_token through "
-            "kicad_tools, then run one kicad-cli DRC on the result and report its counts (drc_after). "
-            "That single run is not the acceptance gate: run verify_board on the board, and only its "
+            "kicad_tools. One kicad-cli DRC before and one after the write, each on a scratch copy with the "
+            "zones refilled, give drc_before (the board's own findings) and drc_after: violation_count, "
+            "error_count, unconnected_count, short_count; at_least names lists KiCad cut off. No refill is "
+            "written (zone_fill_note: run propose_zone_refill). If a run fails the status is incomplete and "
+            "the route stays applied. "
+            "These runs are not the acceptance gate: run verify_board on the board, and only its "
             "PASS may be reported as routed or done. A proposal flagged requires_acknowledgement is "
             "refused (token stays valid) unless acknowledge_router_flags=True. Flags: KRT "
             "strict_sizes_violated, router_exit_nonzero:<code>, router_version_mismatch; Freerouting "
@@ -3517,7 +3598,9 @@ def build(mcp: MCPServer) -> list[str]:
             "kicad_routing_tools -- ~50x faster, routes .kicad_pcb directly), score against real "
             "kicad-cli DRC against the board's ORIGINAL rules (never the router's own score), "
             "categorize failures, retry with a targeted parameter adjustment (bounded, default 3 "
-            "attempts), and propose the best-scoring attempt -- does NOT modify the board. "
+            "attempts), and propose the best-scoring attempt -- does NOT modify the board. Every count is from "
+            "a DRC with the zones refilled on a scratch copy; drc_before holds the board's own findings before "
+            "the route, and at_least marks counts at KiCad's list limit. If drc_before cannot be measured, the call is incomplete with no token. "
             "escalation='board' (default) pins the board's own rules as a hard floor; 'fab' is an "
             "explicit opt-in to relax them and is graded for manufacturability against `manufacturer`; "
             "`config_id` picks the fab's rule set by name (required for eurocircuits); config_id applies "
