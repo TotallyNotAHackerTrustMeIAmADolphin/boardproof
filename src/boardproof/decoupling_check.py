@@ -265,10 +265,14 @@ def check_decoupling_placement(
     board_root: Any = None,
     every: dict | None = None,
     bulk_rule: bool = True,
+    pins: dict | None = None,
 ) -> dict:
     """``board_root``: the raw tree of ``pcb_path`` when the caller has read it; it is only read. ``every``, when given,
     also gets the report with ``detail=True`` and every row, from the same run (issue 792). ``bulk_rule`` False: for a caller
-    that was told which capacitors to judge; none is then taken as a bulk capacitor of another part."""
+    that was told which capacitors to judge; none is then taken as a bulk capacitor of another part. ``pins``, when given,
+    gets ``pins``: (IC, pad number, net) -> every measured capacitor as (gap, gap surely not exceeded, reference), bulk
+    ones too, ``bulk``: the bulk capacitors of another part, and ``unsure_nets``: the nets with a capacitor or pad that
+    was not measured (issue 924)."""
     src = Path(pcb_path)
     if not src.is_file():
         return _error(f"file not found: {pcb_path}")
@@ -354,6 +358,7 @@ def check_decoupling_placement(
         for p, net, n in pads:
             if net in power:
                 ic_pins.setdefault(net, []).append((ref, fp, p, _pin_function(n)))
+    seen = {(ic, p.number, net): [] for net, found in ic_pins.items() for ic, _fp, p, _function in found}
 
     shared: dict[str, dict[str, set[str]]] = {}
     for ref in cap_refs:
@@ -450,6 +455,7 @@ def check_decoupling_placement(
                 sure_gaps[id(pairs[-1])] = round(sure_gap, 4) if math.isfinite(sure_gap) else math.inf
                 if gap <= max_pad_gap_mm < sure_gaps[id(pairs[-1])]:  # only then: the pair may be farther apart than the bound
                     pairs[-1]["outline_not_exact"] = True
+                seen[(ic_ref, ipad.number, net)].append((gap, sure_gaps[id(pairs[-1])], ref))
             if unmeasured:
                 skipped.append({"reference": ref, "reason": "pad_copper_not_measured", "net": net, "details": sorted(set(unmeasured))})
                 if not pairs:
@@ -559,6 +565,13 @@ def check_decoupling_placement(
             "not_checked": NOT_CHECKED,
         }
 
+    if pins is not None:
+        # a footprint that may be a capacitor and was not measured can be the near one of any pin of its nets
+        unsure = {s["net"] for s in skipped if s["reason"] == "pad_copper_not_measured"}
+        unsure |= {net for s in skipped if s["reason"] in ("empty_reference", "unnumbered_pad_on_supply_net") for net in s["nets"]}
+        unsure |= {net for fp, pads_, unnumbered in all_fps if fp.reference in duplicated and selected(fp.reference, _CAP_REF, capacitors)
+                   for _p, net, _n in pads_ + unnumbered if net in power}
+        pins.update(pins=seen, unsure_nets=unsure, bulk={s["reference"] for s in skipped if s["reason"] == BULK})
     if every is not None:
         every.update(report(True, 0, MAX_LIMIT))
     return report(detail, offset, limit)

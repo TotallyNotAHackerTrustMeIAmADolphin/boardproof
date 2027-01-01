@@ -60,7 +60,7 @@ from kicad_tools.placement import DesignRules, DRCViolation, PlacementCollision
 from kicad_tools.placement.conflict import ConflictSeverity, ConflictType
 
 from boardproof import board_frame, board_rules, dru, rule_files, write_layer
-from boardproof import drc_summary, list_answer, muted_checks, passive_distance, placement_conflicts, placement_edge, progress
+from boardproof import drc_summary, list_answer, muted_checks, passive_distance, placement_conflicts, placement_edge, placement_quality, progress
 from boardproof import copper_edge, erc_groups, erc_sheets, kicad_cli, placement_anchor, raw_geometry, sense_pairs, sheet_tree, silk_overlap
 from boardproof.manufacturing_profiles.compare import check_config_layers, copper_weight
 from boardproof.manufacturing_profiles.eurocircuits import COPPER_OZ
@@ -914,6 +914,12 @@ def build(mcp: MCPServer) -> list[str]:
         `kicad_ignores` names the DRC checks of these kinds that the project
         sets to ignore, so `pcb_run_drc` does not report them.
 
+        `placement_quality` is a warning that changes no verdict: supply pins
+        without a capacitor within 3 mm (worst three capacitors), passives over
+        10 mm from the pin they serve (worst three), what was not checked, and
+        the tools with the full lists. Its `status` `incomplete` is not a clean
+        result.
+
         Narrower and faster than `pcb_run_drc`: useful as a quick check
         immediately after moving/placing footprints, before routing exists
         to check. Does not catch routing, connectivity, or manufacturing
@@ -1017,6 +1023,7 @@ def build(mcp: MCPServer) -> list[str]:
         )
         manufacturability = _manufacturability(path, manufacturer, layer_count, copper_weight_oz)
         located = board_frame.fields(board._sexp, board_frame.LOCATION)
+        quality = placement_quality.block(path, board._sexp)
 
         def form(full: bool) -> dict:
             out = {
@@ -1034,6 +1041,7 @@ def build(mcp: MCPServer) -> list[str]:
                 **_not_used(resolved),
                 "design_rules": resolved["board_design_rules"],
                 "manufacturer_profile": resolved["manufacturer_profile"],
+                "placement_quality": quality,
             }
             if manufacturability is not None:
                 out["manufacturability"] = manufacturability
@@ -1224,6 +1232,12 @@ def build(mcp: MCPServer) -> list[str]:
         `config_id` picks the fab's rule set by name, as in
         `get_manufacturer_design_rules` (required for eurocircuits; without
         it layer_count and copper_weight_oz default to 2 and 1.0).
+
+        `placement_quality` is a warning that changes no verdict: supply pins
+        without a capacitor within 3 mm (worst three capacitors), passives over
+        10 mm from the pin they serve (worst three), what was not checked, and
+        the tools with the full lists. Its `status` `incomplete` is not a clean
+        result.
         """
         path = Path(pcb_path)
         if not path.is_file():
@@ -1267,6 +1281,7 @@ def build(mcp: MCPServer) -> list[str]:
                 "silk_over_pads": _silk_over_pads(path, root, resolved["distances"].pending)}
         partial = [name for name, part in silk.items() if part["status"] != "complete"]
         located = board_frame.fields(board._sexp, board_frame.LOCATION)
+        quality = placement_quality.block(path, root)
 
         def form(full: bool) -> dict:
             return _verdict(doubt, unread, {
@@ -1283,6 +1298,7 @@ def build(mcp: MCPServer) -> list[str]:
                 "rule_precedence": resolved["rule_precedence"],
                 **_not_used(resolved),
                 **_kicad_ignores(path),
+                "placement_quality": quality,
             }, full, partial)
 
         return _listed("pcb_check_collisions", form, path, detail)
