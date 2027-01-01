@@ -168,6 +168,10 @@ def test_only_a_proven_tie_hole_fiducial_test_point_or_drawing_goes_without_a_mo
         _bare("FID1", "Fiducial:Fiducial_1mm", "smd exclude_from_bom", fiducial),
         _bare("TP1", "TestPoint:TestPoint_Pad_D1.0mm", both, one),
         _bare("G1", "Symbol:Logo", both),
+        # after a schematic sync a hole or tie keeps only the parts-list mark (KiCad's symbols of them are "not in BOM")
+        _bare("H3", "MountingHole:MountingHole_4.3mm_M4", "exclude_from_bom", '(pad "" np_thru_hole circle)'),
+        _bare("H4", "MountingHole:MountingHole_3.2mm_M3_Pad", "exclude_from_bom", '(pad "1" thru_hole circle)'),
+        _bare("NT3", "NetTie:NetTie-2", "exclude_from_bom", one, '(pad "2" smd circle)', extra='(net_tie_pad_groups "1,2")'),
         # none of these is proven, so each is named
         _bare("NT2", "Resistor_SMD:R_Shunt_Kelvin", "smd", one, '(pad "2" smd circle)', extra='(net_tie_pad_groups "1,2")'),
         _bare("H2", "Mechanical:Standoff", "", '(pad "" np_thru_hole circle)'),

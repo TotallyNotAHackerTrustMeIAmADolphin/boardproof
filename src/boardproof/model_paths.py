@@ -246,24 +246,26 @@ _NOT_BOUGHT = {"exclude_from_bom", "exclude_from_pos_files"}
 def _needs_no_model(node: Any, lib_id: str) -> bool:
     """Whether the footprint is proven to be a net tie, mounting hole, fiducial, test point or a drawing without pads that
     is not bought. The kind alone is no proof (a bought shunt or antenna can have net-tie pads), so the board's own marks
-    must say so as well."""
+    must say so as well. Holes, ties and fiducials need only the parts-list mark: a schematic sync leaves only that one."""
     marked = fab_assembly._attributes(node)
+    if "exclude_from_bom" not in marked:
+        return False
     pads = node.find_children("pad")
     numbers = {str(pad.get_string(0) or "") for pad in pads}
-    if numbers == {""} and "exclude_from_bom" in marked and all(
+    if numbers == {""} and all(
             _FIDUCIAL & {str(a) for prop in pad.find_children("property") for a in fab_assembly._atoms(prop)} for pad in pads):
-        return True  # KiCad's fiducials are not excluded from the position files
-    if not _NOT_BOUGHT <= marked:
-        return False
-    return bool(not pads or fab_assembly._bare_kind(node, lib_id) or (len(numbers) == 1 and "testpoint" in lib_id.lower()))
+        return True
+    if fab_assembly._bare_kind(node, lib_id, frozenset({"exclude_from_bom"})):
+        return True
+    return _NOT_BOUGHT <= marked and (not pads or (len(numbers) == 1 and "testpoint" in lib_id.lower()))
 
 
 def footprints_without_model(root: Any) -> list[dict[str, str]]:
     """``{reference, footprint}`` of the footprints of the board ``root`` that name no 3D model that is drawn: none, only
     hidden ones, or an empty path (issue 934). Left out only where the board proves both the kind and that nothing is bought:
-    a net tie or mounting hole (``fab_assembly``), a test point (a TestPoint footprint with one pad number) or a footprint
-    without pads, each excluded from parts list and position files; a fiducial (unnumbered pads that all carry KiCad's
-    fiducial pad property) excluded from the parts list."""
+    a net tie, mounting hole (``fab_assembly``) or fiducial (unnumbered pads that all carry KiCad's fiducial pad property)
+    excluded from the parts list; a test point (a TestPoint footprint with one pad number) or a footprint without pads
+    excluded from parts list and position files."""
     rows = []
     for node in (*root.find_children("footprint"), *root.find_children("module")):
         if any(model.get_string(0) and not _hidden(model) for model in node.find_children("model")):

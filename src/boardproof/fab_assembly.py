@@ -160,7 +160,7 @@ def part_number_conflicts(groups: list[list[Any]]) -> list[dict[str, Any]]:
 # --------------------------------------------------------------------------- nothing to fit
 
 
-def _bare_kind(footprint: Any, lib_id: str) -> str:
+def _bare_kind(footprint: Any, lib_id: str, marks: frozenset[str] = frozenset({"exclude_from_bom", "exclude_from_pos_files"})) -> str:
     """"net tie" or "mounting hole" when the footprint is proven to be one, else ""."""
     pads = [_atoms(node) for node in _children(footprint, "pad")]
     groups = {n.strip() for node in _children(footprint, "net_tie_pad_groups") for text in _atoms(node)
@@ -172,7 +172,7 @@ def _bare_kind(footprint: Any, lib_id: str) -> str:
     # a hole with a plated, numbered or soldered pad can carry a fitted nut: only the board's own two marks say it does not
     numbers = {str(atoms[0]) for atoms in pads if atoms and str(atoms[0])}
     drilled = any(len(atoms) > 1 and str(atoms[1]) in ("thru_hole", "np_thru_hole") for atoms in pads)
-    marked = {"exclude_from_bom", "exclude_from_pos_files"} <= _attributes(footprint)
+    marked = marks <= _attributes(footprint)
     if marked and "mountinghole" in lib_id.lower() and len(numbers) <= 1 and drilled:
         return "mounting hole"
     return ""

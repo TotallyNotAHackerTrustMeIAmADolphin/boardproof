@@ -6052,8 +6052,8 @@ def build(mcp: MCPServer) -> list[str]:
         be read, makes no_findings false and changes neither status, ok nor covered. Only the path is checked, not the content of the file.
         all_resolved speaks only of the paths a footprint names: model_paths.footprints_without_model (counted in
         totals.footprints_without_model) names the footprints that name no 3D model that is drawn, so a 3D picture does not show them;
-        net ties, mounting holes, test points, fiducials and drawings without pads are left out where the board also marks them as not
-        bought. It changes no other result.
+        net ties, mounting holes and fiducials excluded from the BOM and test points and drawings without pads excluded from BOM and
+        position files are left out. It changes no other result.
         library_model_paths (issue 719, when the project has a footprint library) checks the same way the models of every footprint in the
         .pretty libraries of the project (not those in *-backups, version control,
         cache or virtualenv folders), per library and footprint: unresolved and not_checked. libraries_not_checked names what was
