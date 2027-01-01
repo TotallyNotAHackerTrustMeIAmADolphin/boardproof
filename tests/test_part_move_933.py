@@ -189,6 +189,7 @@ def test_a_turned_part_gets_its_tracks_again_in_one_propose_and_one_confirm(tool
     assert proposal["revision_token"] and pcb.read_bytes() == before and not (tmp_path / "out" / "b.kicad_pcb").exists(), proposal
     assert {net: [r["uuid"] for r in rows] for net, rows in proposal["removed"].items()} == {f"N{k}": [_uuid(k)] for k in range(1, 5)}
     assert proposal["status"] == "proposed", proposal["reason"]
+    assert (proposal["moved"][0]["from"]["rotation"], proposal["moved"][0]["to"]["rotation"]) == (0.0, 180.0)
     assert proposal["drc"]["new_errors"] == [] and proposal["drc"]["open_links"]["after"] == {} and not any(proposal["copper_counts"].values())
     assert proposal["nets"]["N1"]["before"]["length_mm"] == 6.0 and proposal["nets"]["N1"]["after"]["length_mm"] > 12
     assert Path(proposal["picture"]["png"]).is_file()
@@ -260,6 +261,18 @@ def test_a_track_cut_back_to_a_branch_that_goes_later_goes_too(tmp_path):
     loop = [_seg(1, PAD1, (13, 14)), _seg(2, (15, 14), (15, 12)), _seg(3, (15, 12), PAD1)]
     gone, cut, kept = _removal(tmp_path, *loop)
     assert (gone, cut, kept) == ({_uuid(1), _uuid(2), _uuid(3)}, {}, {})
+
+
+def test_a_track_kept_whole_and_then_removed_is_not_listed_as_kept(tmp_path):
+    copper = [_seg(1, PAD1, (13, 14)), _seg(3, (15, 14.08), (15, 12)), _seg(4, (15, 12), PAD1)]
+    assert _removal(tmp_path, *copper) == ({_uuid(1), _uuid(3), _uuid(4)}, {}, {})
+
+
+@needs_kicad
+def test_a_cut_track_loses_no_connection_in_the_answer(tools, tmp_path):
+    pcb = _build(tmp_path / "p" / "b.kicad_pcb", _seg(1, PAD1, (13, 14)), _seg(3, (15, 14), (15, 8)))
+    answer = tools["propose_part_move"](str(pcb), [{"reference": "U1", "x": U1[0], "y": U1[1] + 3}])
+    assert answer["removed"]["N1"][0]["cut_back"] and answer["lost_connections_count"] == 0, answer
 
 
 def test_a_pour_is_no_stop_for_a_track(tmp_path):
