@@ -45,6 +45,7 @@ import asyncio
 import json
 import os
 import re
+import subprocess
 import sys
 import tomllib
 from collections import defaultdict
@@ -3015,10 +3016,41 @@ def _names_read(tree: ast.Module) -> list[tuple[str, int]]:
     return uses
 
 
+# Decorators that register nothing, so what they decorate is judged like a plain definition.
+_PLAIN_DECORATORS = frozenset({"dataclass", "cache", "lru_cache", "contextmanager"})
+
+
+def _module_level(body: list[ast.stmt]) -> list[ast.stmt]:
+    """The statements that run at module level: ``body`` and the blocks of its ``if``, ``try``, ``with`` and loops."""
+    out: list[ast.stmt] = []
+    for node in body:
+        if isinstance(node, (ast.If, ast.Try, ast.With, ast.For, ast.While)):
+            blocks = [getattr(node, name, []) for name in ("body", "orelse", "finalbody")]
+            blocks += [handler.body for handler in getattr(node, "handlers", [])]
+            out.extend(inner for block in blocks for inner in _module_level(block))
+        else:
+            out.append(node)
+    return out
+
+
+def _defined(node: ast.stmt) -> list[str]:
+    """The names a module-level statement defines that the scan judges."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        plain = all(_call_name(d.func if isinstance(d, ast.Call) else d) in _PLAIN_DECORATORS for d in node.decorator_list)
+        return [node.name] if plain else []
+    if isinstance(node, (ast.Assign, ast.AnnAssign)):
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        return [n.id for target in targets for n in ast.walk(target) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
+    return []
+
+
 def unused_top_level_names(trees: Mapping[str, ast.Module], checked: tuple[str, ...]) -> list[str]:
-    """``file:name`` of each module-level def, class or assigned name of a ``checked`` tree that no file of ``trees`` uses
-    outside its own statement. It errs to "used": any file, any spelling, a test included, and a decorated definition
-    (a registration) is not judged. So two equal names hide each other, and it does not defend against evasion."""
+    """``file:name`` of each function, class or name assigned with ``=`` at module level (inside ``if``, ``try``, ``with``
+    and loops too) of a ``checked`` tree that no tree of ``trees`` uses outside that statement. A use is a read name, an
+    attribute, an imported name or a word of a string that is no docstring, so equal names hide each other, and a use in a
+    file that is no tree (TOML, JSON, a shell script) is not seen. Not judged: dunders, ``pytest_`` hooks, and a definition
+    with a decorator outside ``_PLAIN_DECORATORS``. It does not defend against evasion: a name built from strings,
+    ``getattr`` on a computed string, ``exec``, dunder or frame access."""
     uses: defaultdict[str, set[tuple[str, int]]] = defaultdict(set)
     for rel, tree in trees.items():
         for name, line in _names_read(tree):
@@ -3027,15 +3059,8 @@ def unused_top_level_names(trees: Mapping[str, ast.Module], checked: tuple[str, 
     for rel, tree in trees.items():
         if not rel.startswith(checked):
             continue
-        for node in tree.body:
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                names = [] if node.decorator_list else [node.name]
-            elif isinstance(node, (ast.Assign, ast.AnnAssign)):
-                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                names = [t.id for t in targets if isinstance(t, ast.Name)]
-            else:
-                continue
-            for name in names:
+        for node in _module_level(tree.body):
+            for name in _defined(node):
                 if name.startswith(("__", "pytest_")):
                     continue
                 if not any(f != rel or not node.lineno <= line <= node.end_lineno for f, line in uses[name]):
@@ -3051,18 +3076,24 @@ def test_unused_name_scan_names_only_what_nothing_uses() -> None:
             "def recursive():\n    return recursive()\n"
             "def by_string():\n    pass\n"
             "@register\ndef registered():\n    pass\n"
+            "PAIRED, ALSO_PAIRED = 1, 2\n"
+            "if True:\n    NESTED = 1\n"
+            "@dataclass(frozen=True)\nclass Row:\n    pass\n"
+            "@functools.cache\ndef cached():\n    pass\n"
         ),
         "tests/b.py": ast.parse("from a import USED\nNAMES = ['by_string']\nUNCHECKED = 1\n"),
     }
-    assert unused_top_level_names(trees, ("src/",)) == ["src/a.py:DEAD", "src/a.py:dead_in_docstring", "src/a.py:recursive"]
+    assert unused_top_level_names(trees, ("src/",)) == [
+        f"src/a.py:{name}" for name in ("ALSO_PAIRED", "DEAD", "NESTED", "PAIRED", "Row", "cached", "dead_in_docstring", "recursive")
+    ]
 
 
 def test_no_top_level_name_that_nothing_uses() -> None:
     root = SRC.parents[1]
-    trees = {
-        path.relative_to(root).as_posix(): ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for folder in ("src", "scripts", "evals", "tests")
-        for path in sorted((root / folder).rglob("*.py"))
-    }
+    listed = subprocess.run(  # not the ignored files of one machine
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "src/*.py", "scripts/*.py", "evals/*.py", "tests/*.py"],
+        cwd=root, capture_output=True, text=True, encoding="utf-8", check=True,
+    ).stdout.split("\0")
+    trees = {rel: ast.parse((root / rel).read_text(encoding="utf-8"), filename=rel) for rel in sorted(listed) if rel and (root / rel).is_file()}
     unused = unused_top_level_names(trees, ("src/", "scripts/"))
     assert not unused, f"Nothing uses these names; remove them: {unused}"

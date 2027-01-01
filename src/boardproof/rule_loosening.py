@@ -49,7 +49,8 @@ _LOWER_LOOSENS = frozenset({
     "min_silk_clearance", "solder_mask_to_copper_clearance",
 })
 # min_groove_width changes the measured creepage and its direction is not measured (read from KiCad 10.0.7
-# source only): any change is unproven.
+# source only): any change is unproven. It stands in neither set, so _constraints reports it as unproven.
+
 _NOT_CLEARANCE = frozenset({
     "allow_blind_buried_vias", "allow_microvias", "max_error", "min_connection", "min_microvia_diameter",
     "min_microvia_drill", "min_resolved_spokes", "min_text_height", "min_text_thickness",
