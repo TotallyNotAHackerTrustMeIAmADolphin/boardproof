@@ -16,6 +16,7 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import decoupling_check, placement_quality, write_layer
 from boardproof.toolsets import verification
 from tests import test_pad_shape_readers as shapes
+from tests import test_pre_order_false_alarms as alarms
 from tests import test_route_drc_refill_917 as route
 from tests.test_decoupling_check import BOARD, mutated
 
@@ -229,3 +230,24 @@ def test_a_part_that_failed_is_named_as_not_checked(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(module, check, broken)
     block = placement_quality.block("x")
     assert block["status"] == "incomplete" and len(block["not_checked"]) == 1
+
+
+def test_the_check_hands_over_its_bulk_capacitors(tmp_path: Path) -> None:
+    alarms._bulk_board(tmp_path, "330uF/35V")  # writes bulk.kicad_pcb, C1 beside an inductor, far from the IC
+    seen: dict = {}
+    decoupling_check.check_decoupling_placement(tmp_path / "bulk.kicad_pcb", max_pad_gap_mm=3.0, pins=seen)
+    assert seen["bulk"] == {"C1"}
+
+
+def test_a_far_capacitor_that_does_not_go_to_ground_is_not_named(tmp_path: Path) -> None:
+    root = write_layer.load(BOARD)
+    net = _pad(_footprint(root, "C2"), "2").find("net")  # C2 is the nearest to U2.3, 6.1 mm away
+    write_layer.set_string(net, len(net.values) - 1, "/RESET")
+    caps = placement_quality.block(_saved(root, tmp_path))["capacitors"]
+    assert "C2" not in " ".join(caps["worst"] + caps["worst_pins"])
+
+
+def test_an_unjudged_bulk_capacitor_is_named_as_not_checked(monkeypatch: pytest.MonkeyPatch) -> None:
+    near = {("U1", "1", "VCC"): [(0.5, 0.5, "C1")]}
+    block = _fake(monkeypatch, near, gaps=("bulk_capacitors_not_judged",), passives=(_row("R1", 2.0),))
+    assert block["status"] == "incomplete" and block["not_checked"] == ["capacitors: bulk_capacitors_not_judged"]
