@@ -70,7 +70,9 @@ def check_passive_distance(
     power_nets: list[str] | None = None,
     use_name_patterns: bool = True,
     detail: bool = False,
+    board_root: Any = None,
 ) -> dict:
+    """``board_root``: the raw tree of ``pcb_path`` when the caller has read it; it is only read."""
     src = Path(pcb_path)
     if not src.is_file():
         return _error(f"file not found: {pcb_path}")
@@ -83,7 +85,7 @@ def check_passive_distance(
     if not isinstance(detail, bool):
         return _error("detail must be true or false")
     try:
-        root = write_layer.load(src)
+        root = write_layer.load(src) if board_root is None else board_root
         footprints = raw_geometry.read_footprints(root)
         table = raw_geometry.net_table(root)
         nodes = [c for c in root.children if c.name == "footprint"]

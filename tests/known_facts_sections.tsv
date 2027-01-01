@@ -32,6 +32,7 @@
 **`kicad_tools` (v0.20.x until build ticket 42; v0.23.0 until build ticket 71; v0.24.0 since)**	efecf1d673396c64	- **Parsing gaps.** Slotted pads `(drill oval W H)` parse as drill 0, 
 **`kicad_tools` (v0.20.x until build ticket 42; v0.23.0 until build ticket 71; v0.24.0 since)**	ea3097a29d56dd52	- **Smaller defects.** `kicad_tools`' ratsnest reports nets as unroute
 **`kicad_tools` (v0.20.x until build ticket 42; v0.23.0 until build ticket 71; v0.24.0 since)**	5746f292fa34dec0	- **DSN/SES, six bugs (no longer on our path).** KiCad 8+ `(property "
+**KiCadRoutingTools**	bb4ee800171b4869	- **The router changes copper that is on the board (issue 920; KiCadRo
 **KiCadRoutingTools**	58e85dbb8d5c746c	- **Minimum version 0.23.7 (issue 263, from the decision of issue 5).*
 **KiCadRoutingTools**	98a4d8c03e4df582	- MIT. The CLI has no `pcbnew` dependency and ships a prebuilt Rust bi
 **KiCadRoutingTools**	54273728c80cc438	- **Rule relaxation.** `--escalation fab` reaches full connectivity by

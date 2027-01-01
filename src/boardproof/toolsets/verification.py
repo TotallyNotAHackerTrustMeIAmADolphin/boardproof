@@ -60,8 +60,8 @@ from kicad_tools.placement import DesignRules, DRCViolation, PlacementCollision
 from kicad_tools.placement.conflict import ConflictSeverity, ConflictType
 
 from boardproof import board_frame, board_rules, dru, rule_files, write_layer
-from boardproof import drc_summary, list_answer, muted_checks, passive_distance, placement_conflicts, placement_edge, progress
-from boardproof import copper_edge, erc_groups, erc_sheets, kicad_cli, placement_anchor, raw_geometry, sense_pairs, sheet_tree, silk_overlap
+from boardproof import drc_summary, list_answer, muted_checks, passive_distance, placement_conflicts, placement_edge, placement_quality, progress
+from boardproof import copper_edge, erc_groups, erc_sheets, kicad_cli, net_propagation, placement_anchor, raw_geometry, sense_pairs, sheet_tree, silk_overlap
 from boardproof.manufacturing_profiles.compare import check_config_layers, copper_weight
 from boardproof.manufacturing_profiles.eurocircuits import COPPER_OZ
 from boardproof.manufacturing_profiles.eurocircuits_class import derive_eurocircuits_class
@@ -724,7 +724,7 @@ def build(mcp: MCPServer) -> list[str]:
         ctx: Context | None = None,
     ) -> dict:
         plan = (
-            f"plan: one kicad-cli DRC run without zone refill on {board_size(pcb_path)}; "
+            f"plan: one kicad-cli DRC run without zone refill, and one with it on a scratch copy for the net comparison, on {board_size(pcb_path)}; "
             f"expected duration: not measured for this tool; {DRC_RUN_MEASURED}"
         )
         result = announced_and_timed(ctx, plan, lambda: _pcb_run_drc(
@@ -813,6 +813,12 @@ def build(mcp: MCPServer) -> list[str]:
         `kicad_list_limit_reached` names the types at which KiCad stops listing, so their counts mean
         at least.
 
+        The DRC judges the nets KiCad gives the copper, not the ones in the file: a pad lying on a via of another
+        net shorts them in the file and is not listed. `net_comparison` is the comparison `verify_board` makes (one more
+        kicad-cli run, with a zone refill, on a scratch copy): the count and first items whose net differs, each with
+        the net in the file, KiCad's net, its place and the copper of another net that meets it. With a difference, or
+        when the comparison did not run, the first field is `net_warning` and status is incomplete.
+
         kicad-cli runs on the project's own file, so it can write <name>.kicad_prl (KiCad's local view settings) beside it.
         """
         path = Path(pcb_path)
@@ -835,8 +841,12 @@ def build(mcp: MCPServer) -> list[str]:
         labelled, labels_error = drc_labels.label_findings(path, violations)
         design_rules = _board_rules_summary(board)
         design_rules["rules_digest"] = drc_compare.rules_digest(path, report)
+        comparison = net_propagation.board_check(path)
+        unproven = net_propagation.warning_fields(comparison, "0 violations")
         result = {
-            "status": "incomplete" if "incomplete_reasons" in settings else "complete",
+            **({"net_warning": unproven["net_warning"]} if unproven else {}),
+            "status": "incomplete" if unproven or "incomplete_reasons" in settings else "complete",
+            "net_comparison": comparison,
             **settings,
             **excluded,
             "severity_all": severity_all,
@@ -913,6 +923,12 @@ def build(mcp: MCPServer) -> list[str]:
         `passed` never true.
         `kicad_ignores` names the DRC checks of these kinds that the project
         sets to ignore, so `pcb_run_drc` does not report them.
+
+        `placement_quality` is a warning that changes no verdict: supply pins
+        without a capacitor within 3 mm (worst three capacitors), passives over
+        10 mm from the pin they serve (worst three), what was not checked, and
+        the tools with the full lists. Its `status` `incomplete` means that
+        something was not checked.
 
         Narrower and faster than `pcb_run_drc`: useful as a quick check
         immediately after moving/placing footprints, before routing exists
@@ -1017,6 +1033,7 @@ def build(mcp: MCPServer) -> list[str]:
         )
         manufacturability = _manufacturability(path, manufacturer, layer_count, copper_weight_oz)
         located = board_frame.fields(board._sexp, board_frame.LOCATION)
+        quality = placement_quality.block(path, board._sexp)
 
         def form(full: bool) -> dict:
             out = {
@@ -1034,6 +1051,7 @@ def build(mcp: MCPServer) -> list[str]:
                 **_not_used(resolved),
                 "design_rules": resolved["board_design_rules"],
                 "manufacturer_profile": resolved["manufacturer_profile"],
+                "placement_quality": quality,
             }
             if manufacturability is not None:
                 out["manufacturability"] = manufacturability
@@ -1237,6 +1255,12 @@ def build(mcp: MCPServer) -> list[str]:
         `config_id` picks the fab's rule set by name, as in
         `get_manufacturer_design_rules` (required for eurocircuits; without
         it layer_count and copper_weight_oz default to 2 and 1.0).
+
+        `placement_quality` is a warning that changes no verdict: supply pins
+        without a capacitor within 3 mm (worst three capacitors), passives over
+        10 mm from the pin they serve (worst three), what was not checked, and
+        the tools with the full lists. Its `status` `incomplete` means that
+        something was not checked.
         """
         path = Path(pcb_path)
         if not path.is_file():
@@ -1280,6 +1304,7 @@ def build(mcp: MCPServer) -> list[str]:
                 "silk_over_pads": _silk_over_pads(path, root, resolved["distances"].pending)}
         partial = [name for name, part in silk.items() if part["status"] != "complete"]
         located = board_frame.fields(board._sexp, board_frame.LOCATION)
+        quality = placement_quality.block(path, root)
 
         def form(full: bool) -> dict:
             return _verdict(doubt, unread, {
@@ -1296,6 +1321,7 @@ def build(mcp: MCPServer) -> list[str]:
                 "rule_precedence": resolved["rule_precedence"],
                 **_not_used(resolved),
                 **_kicad_ignores(path),
+                "placement_quality": quality,
             }, full, partial)
 
         return _listed("pcb_check_collisions", form, path, detail)
@@ -3042,9 +3068,10 @@ def build(mcp: MCPServer) -> list[str]:
 
     from boardproof import stitching_vias as _stitching
 
-    def propose_stitching_vias(pcb_path: str, nets: list[str] | None = None, min_area_mm2: float = 1.0, output_dir: str | None = None) -> dict:
+    def propose_stitching_vias(pcb_path: str, nets: list[str] | None = None, min_area_mm2: float = 1.0, output_dir: str | None = None,
+                               locked: bool = False) -> dict:
         """Dry run: the stitching vias find_cut_off_zone_areas proposes."""
-        return _stitching.propose_stitching_vias(pcb_path, nets, min_area_mm2, output_dir)
+        return _stitching.propose_stitching_vias(pcb_path, nets, min_area_mm2, output_dir, locked=locked)
 
     def confirm_stitching_vias(pcb_path: str, revision_token: str) -> dict:
         """Apply a propose_stitching_vias proposal onto a new board revision."""
@@ -3059,7 +3086,7 @@ def build(mcp: MCPServer) -> list[str]:
             "zone net, min_area_mm2 filters) and lists in vias every area's proposed through via (net, x, y, size, drill, layers, "
             "area_layer, area_mm2); areas with no via point are in areas_without_via, the check's summary in coverage. Writes "
             "nothing and returns a revision_token (status nothing_to_do and no token when no area has a via point). One call "
-            "covers the board. " + _stitching.SIZE_SENTENCE
+            "covers the board. locked=true has the confirm write them locked. " + _stitching.SIZE_SENTENCE
         ),
         annotations=dict(_READ_ONLY_LOCAL),
     )

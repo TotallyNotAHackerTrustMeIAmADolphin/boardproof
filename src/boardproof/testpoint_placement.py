@@ -43,7 +43,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import board_groups, board_rules, changed_copper, checkpoint, copper_width_compare, courtyard_area, drc_compare, edge_loops, kicad_cli, net_groups, output_detail, placement_anchor, raw_geometry, rule_files, testpoint_distance, testpoint_places, write_layer
+from boardproof import board_groups, board_rules, changed_copper, checkpoint, copper_width_compare, courtyard_area, drc_compare, edge_loops, kicad_cli, net_groups, output_detail, placement_anchor, raw_geometry, rule_files, testpoint_distance, testpoint_places, write_layer, track_lock
 from boardproof.alignment_offsets import is_test_point
 from boardproof.copper_path_check import node_layer, node_num, node_xy
 from boardproof.dangling_copper import net_of_uuids
@@ -674,8 +674,11 @@ def propose_testpoint_placement(
     testpoints: list[str] | None = None,
     nets: list[str] | None = None,
     output_dir: str | Path | None = None,
+    locked: bool = False,
 ) -> dict:
     """Dry run: a spot on its net's copper for every test point asked for (both None: every one). Writes nothing."""
+    if not isinstance(locked, bool):
+        return _error(f"locked must be true or false, got {locked!r}")
     src = Path(pcb_path)
     problem = _names(testpoints, "testpoints") or _names(nets, "nets")
     if testpoints is not None and nets is not None:
@@ -710,7 +713,7 @@ def propose_testpoint_placement(
     if not moves:
         return {"status": "nothing_to_do", "revision_token": None, "reason": "no test point can be moved: see without_room, refused and already_on_net_copper", **base}
     try:
-        token = _PENDING.issue(src, {"out_dir": str(out_dir), "moves": moves, "without_room": without, "refused": refused})
+        token = _PENDING.issue(src, {"out_dir": str(out_dir), "moves": moves, "without_room": without, "refused": refused, "locked": locked})
     except checkpoint.Refused as exc:
         return {"status": "incomplete", "revision_token": None, "reason": str(exc)}
     return {"status": "proposed", "revision_token": token, "output_pcb": str(out_dir / src.name),
@@ -851,6 +854,10 @@ def _write(src: Path, entry: dict, tmp: Path, drc: Any) -> dict:
             m["via_uuid"], m["track_uuid"] = str(uuid.uuid4()), str(uuid.uuid4())
             root.append(_via_node(m["via"], net(), m["via_uuid"]))
             root.append(_track_node(m["track"], net(), m["track_uuid"]))
+            if entry.get("locked"):
+                m["locked"] = True
+                for node in root.children[-2:]:
+                    track_lock.set_lock(node, True)
     write_layer.save(root, pcb)
     refill(pcb)
     return {"pcb": pcb, "before": before, "moves": moves, "drc": drc, "entry": entry}
@@ -882,6 +889,8 @@ def _read_back(name: str, root: Any, moves: list[dict], before: dict) -> list[di
                 got = read(copper[uid], table) if uid in copper else None
                 if got != want:
                     wrong.append(mm(name, f"{key} of {m['reference']}", want, got))
+                elif placement_anchor.is_locked(copper[uid]) != m.get("locked", False):
+                    wrong.append(mm(name, f"{key} of {m['reference']}", "locked" if m.get("locked") else "unlocked", "the other"))
                 added.add(uid)
     rest = _rest(root, {m["uuid"] for m in moves}, added)
     wrong += [mm(name, "another node", "unchanged", text[:200]) for text in (rest - before["rest"]) + (before["rest"] - rest)]
