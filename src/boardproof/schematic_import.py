@@ -1420,9 +1420,27 @@ def _class_refusal(changes: list[dict]) -> str:
             "setup first, or repeat with allow_orphaned_net_rules true to import anyway; nothing was written")
 
 
+def _first_lines(plan: dict) -> str:
+    """Issue 928: what the note of a proposal or a confirm begins with."""
+    text = ""
+    if plan.get("zones_to_refill"):
+        text += (f"REFILL THE ZONES: pads change their net and the import keeps the stored fill, so the fill of the "
+                 f"{len(plan['zones_to_refill'])} zone(s) in zones_to_refill is out of date; " + gate.REPAIR_BY_TOOL
+                 + " on the new revision (where it refuses, refill and save in KiCad). ")
+    if plan.get("pads_held"):
+        named = ", ".join(f"{h['reference']}.{h['pad']} ({h['board_net']}, schematic {h['schematic_net']})" for h in plan["pads_held"][:5])
+        text += (f"NOT AS THE SCHEMATIC: {len(plan['pads_held'])} pad(s) keep their old net: {named}; pads_held says why "
+                 "and what to delete. ")
+    return text
+
+
 def _issue_lists(plan: dict) -> dict:
     """``pads_not_in_netlist``, ``net_class_changes``, ``net_rules_not_checked`` (issue 897): in full, absent when empty."""
     out: dict[str, Any] = {}
+    if plan.get("pads_held"):
+        out.update(output_detail.listing("pads_held", plan["pads_held"], True))
+    if plan.get("zones_to_refill"):
+        out.update(output_detail.listing("zones_to_refill", plan["zones_to_refill"], True))
     if plan.get("pads_not_in_netlist"):
         out.update(output_detail.listing("pads_not_in_netlist", plan["pads_not_in_netlist"], True))
     if plan.get("net_class_changes"):  # the keys of the edit tools
@@ -1499,6 +1517,31 @@ def _lost_in_swap(ref: str, fp: Any, lib: Any) -> list[dict]:
     return lost
 
 
+# Issue 928: the tools that remove copper, named by the refusals.
+_DELETE_COPPER = (
+    "delete tracks with propose_track_window_clear and vias with propose_via_edits (action remove), each applied with "
+    "confirm_track_edit (routing toolset); an arc has no tool here: delete it in KiCad"
+)
+_DELETE_ZONE = "a zone has no delete tool here: delete it or change its net in KiCad"
+
+
+def _old_nets(
+    pads: dict[tuple[str, str], set[str]], pin_net: dict[tuple[str, str], str], present: set[str]
+) -> tuple[dict[str, set[str]], set[str]]:
+    """``(moving, goes_on)``: every old net a pad leaves with the names its pads get, and of those the nets that go on
+    (issue 928): at least one pad on the board keeps it and the netlist says so."""
+    targets: dict[str, set[str]] = {}
+    keeps: set[str] = set()
+    for (ref, pad), board_nets in pads.items():
+        for old in board_nets - {""}:
+            new = pin_net.get((ref, pad)) if ref in present else None
+            targets.setdefault(old, set()).add(old if new is None else new)
+            if new == old:
+                keeps.add(old)
+    moving = {old: t for old, t in targets.items() if t != {old}}
+    return moving, keeps & set(moving)
+
+
 def _net_map(
     pcb_path: Path, pads: dict[tuple[str, str], set[str]], pin_net: dict[tuple[str, str], str], present: set[str],
     renetted: list[dict], netlist_nets: set[str],
@@ -1506,21 +1549,19 @@ def _net_map(
 ) -> tuple[dict[str, str], set[str], list[dict]]:
     """The old -> new net map of the board's copper, built from the pads (KiCad's ``m_oldToNewNets``,
     GitHub issue 347), as ``(net_map, leaving, not_linked)``: ``net_map`` holds every old net with top-level
-    copper whose pads all move to one new net; ``leaving`` every old net none of whose pads keeps it;
+    copper whose pads all move to one new net and that does not go on (``_old_nets``); ``leaving`` every old net none of whose pads keeps it;
     ``not_linked`` the copper that takes a new name and that ``_unlinked`` does not show linked to a pad (issue 729),
     judged without the items in ``removed`` (uuids) and the pads of the ``swapped`` references; the refusals are judged
     on the board as it is.
 
-    Refused (``_Blocked``) for an old net with copper: a split (its pads go to two or more nets, or some
-    stay), a merge (two renamed old nets go to one new net; an old net may join a net the board already
-    has, as KiCad's update does) and, unless the rename is pure (``_not_pure``), copper that is not shown
-    linked to a pad of the old net."""
-    targets: dict[str, set[str]] = {}
-    for (ref, pad), board_nets in pads.items():
-        for old in board_nets - {""}:
-            new = pin_net.get((ref, pad)) if ref in present else None
-            targets.setdefault(old, set()).add(old if new is None else new)
-    moving = {old: t for old, t in targets.items() if t != {old}}
+    A net that goes on keeps its name and its copper; only its leaving pads get their new net (issue 928,
+    ``_held_pads`` judges what touches them).
+
+    Refused (``_Blocked``) for an old net with copper: a split in which no pad stays, a merge (two renamed old
+    nets go to one new net; an old net may join a net the board already has, as KiCad's update does), a swap
+    (pads move both ways between nets, or onto the name of a net whose copper is renamed away) and, unless the
+    rename is pure (``_not_pure``), copper that is not shown linked to a pad of the old net."""
+    moving, goes_on = _old_nets(pads, pin_net, present)
     leaving = {old for old, t in moving.items() if old not in t}
     if not moving:
         return {}, leaving, []
@@ -1534,10 +1575,11 @@ def _net_map(
         return ", ".join(f"{r['reference']}.{r['pad']}" for r in renetted if r["board_net"] == old)
 
     problems = [
-        f"split: {old} (pads {pads_of(old)}) -> {', '.join(sorted(moving[old]))}"
-        for old in with_copper if len(moving[old]) > 1
+        f"split: {old} (pads {pads_of(old)}) -> {', '.join(sorted(moving[old]))}, and no pad stays on {old}, so its copper "
+        "belongs to nobody"
+        for old in with_copper if old not in goes_on and len(moving[old]) > 1
     ]
-    net_map = {old: next(iter(moving[old])) for old in with_copper if len(moving[old]) == 1}
+    net_map = {old: next(iter(moving[old])) for old in with_copper if old not in goes_on and len(moving[old]) == 1}
     sources: dict[str, list[str]] = {}
     for old, new in net_map.items():
         sources.setdefault(new, []).append(old)
@@ -1545,21 +1587,38 @@ def _net_map(
     copper_of = {old: "; ".join(_item_text(n, nm) for n, nm in items if nm == old) for old in with_copper}
     problems += [  # a swap or chain: the new net's own pads move away, so the copper would follow the wrong pads
         f"swap: {old} (pads {pads_of(old)}; {copper_of[old]}) -> {new} while {new} -> {', '.join(sorted(moving[new]))}"
-        for old, new in sorted(net_map.items()) if new in moving
+        for old, new in sorted(net_map.items()) if new in moving and new not in goes_on
     ]
+    for old in sorted(goes_on & set(with_copper)):
+        reached: set[str] = set()
+        front = [old]
+        while front:
+            for name in moving.get(front.pop(), set()) - reached:
+                reached.add(name)
+                if name != old:
+                    front.append(name)
+        # old is in moving[old] (it goes on): it counts as reached again only over another net
+        back = sorted(n for n in reached - {old} if old in moving.get(n, set()))
+        if back:
+            problems.append(f"swap: pads move both ways between {old} (pads {pads_of(old)}) and {', '.join(back)}")
+        problems += [f"swap: a pad of {old} gets the name {new}, whose copper moves to {net_map[new]}"
+                     for new in sorted(moving[old] - {old}) if new in net_map]
     if problems:
         raise _Blocked(
             "renetting existing pads would move copper of one net to several nets or several nets onto one: "
-            + "; ".join(problems) + ". Only a one-to-one rename is applied; reconcile the board first"
+            + "; ".join(problems) + ". Not applied. To go on, remove the copper of the nets named here (" + _DELETE_COPPER
+            + "; " + _DELETE_ZONE + ") and run propose_schematic_import again"
         )
-    _stale_fills(pcb_path, {gate._zone_uuid(n) for n, _ in items if n.name == "zone"})
+    if not net_map:
+        return {}, leaving, []
+    _stale_fills(pcb_path, {gate._zone_uuid(n) for n, nm in items if n.name == "zone" and nm in net_map})
     geo = raw_geometry.read_footprints(full)
     uses = _net_uses(full)
     zones = {id(n): z for n, z in zip([c for c in full.children if c.name == "zone"], raw_geometry.read_zones(full), strict=False)}
     not_linked: list[dict] = []
     islands: list[str] = []
     unjudged: list[str] = []
-    for old in with_copper:
+    for old in sorted(net_map):
         new = net_map[old]
         old_pads = [p for fp in geo for p in fp.pads if old in pads.get((fp.reference, p.number), set())]
         own = [(n, nm) for n, nm in items if nm == old]
@@ -1591,13 +1650,85 @@ def _net_map(
     problems = []
     if islands:
         problems.append("renetting existing pads would leave copper on the old net that touches none of its pads: "
-                        + " | ".join(islands) + ". Remove that copper or connect it first; an island is not guessed")
+                        + " | ".join(islands) + ". Remove that copper (" + _DELETE_COPPER + ") or connect it with add_traces, "
+                        "then run propose_schematic_import again; an island is not guessed")
     if unjudged:
         problems.append("renetting existing pads cannot be judged: a zone was not read, so this copper is not shown "
                         "linked to a pad of its old net: " + " | ".join(unjudged))
     if problems:
         raise _Blocked(". ".join(problems))
     return net_map, leaving, not_linked
+
+
+def _held_pads(
+    pcb_path: Path, renetted: list[dict], pads: dict[tuple[str, str], set[str]], pin_net: dict[tuple[str, str], str],
+    present: set[str], net_map: dict[str, str], swaps: list[dict], removed: set[str],
+) -> list[dict]:
+    """Issue 928: the leaving pads of a net that goes on that the import does not renet, each with why. A top-level
+    track, arc or via that touches such a pad (raw pad and track geometry), or is not proven clear of it, while its
+    net after the import is not the pad's new net would be a short: it is listed and the pad keeps its net. So does a
+    pad whose geometry is not read, and one of a net that something else than pads, tracks, vias and zones names.
+    A pad of a swapped footprint cannot be kept on its net (``_Blocked``). Zone fill is not judged: it is refilled."""
+    goes_on = _old_nets(pads, pin_net, present)[1]
+    leaving = [{**r, "board_net": min(olds)} for r in renetted
+               if (olds := pads[(r["reference"], str(r["pad"]))] & goes_on)]
+    if not leaving:
+        return []
+    root = _parse(pcb_path)
+    refs = {r["reference"] for r in leaving}
+    swapped_refs = {w["reference"] for w in swaps}
+    trees = [root, _swapped_copy(root, swaps)] if refs & swapped_refs else [root]
+    geometry = [(f.reference, p) for tree in trees for f in raw_geometry.read_footprints(tree, refs) for p in f.pads]
+    layers = [n for n, _ in raw_geometry.board_copper_layers(root) or ()]
+    table = net_table(root)
+    elsewhere = _net_uses(root)[1]
+    copper = [(n, net_name(n, table)) for n in root.children
+              if not n.is_atom and n.name in _COPPER_ITEMS and raw_geometry.direct_uuid(n) not in removed]
+    held: list[dict] = []
+    for r in leaving:
+        ref, number, new = r["reference"], str(r["pad"]), r["schematic_net"]
+        mine = [p for f, p in geometry if f == ref and p.number == number]
+        why = []
+        if not mine:
+            why.append("the geometry of the pad is not read")
+        others = sorted(u for u in elsewhere.get(r["board_net"], ()) if not u.endswith("zone"))
+        if others:
+            why.append(f"{r['board_net']} is also used by {', '.join(others)}, whose contact with the pad is not judged")
+        items = []
+        for node, net in copper:
+            if net_map.get(net, net) == new:
+                continue
+            found = [_touches(node, p, layers) for p in mine if p.carries_copper]
+            if any(t is not False for t in found):
+                entry: dict[str, Any] = {"kind": node.name, "uuid": raw_geometry.direct_uuid(node), "net": net,
+                                         "layers": [str(v) for v in raw_geometry.child(node, "layers" if node.name == "via" else "layer").values],
+                                         "touches": True if True in found else None}
+                for key in ("at",) if node.name == "via" else ("start", "mid", "end"):
+                    point = raw_geometry.child(node, key)
+                    if point is not None:
+                        entry[key] = [raw_geometry.num(v, node.name) for v in point.values[:2]]
+                items.append(entry)
+        if items:
+            why.append(f"copper touches the pad, or is not proven clear of it (touches null), and would short to {new}: "
+                       f"{_DELETE_COPPER}; then run propose_schematic_import again")
+        if not why:
+            continue
+        if len(pads[(ref, number)]) > 1:
+            raise _Blocked(f"{ref} pad {number} cannot keep its nets, its pads of that number are on several "
+                           f"({', '.join(sorted(pads[(ref, number)]))}): " + "; ".join(why))
+        if ref in swapped_refs:
+            raise _Blocked(f"{ref} pad {number} cannot keep {r['board_net']} while its footprint is swapped: " + "; ".join(why))
+        held.append({"reference": ref, "pad": number, "board_net": r["board_net"], "schematic_net": new,
+                     "why": "; ".join(why), "items": items})
+    return held
+
+
+def _copper_zones(root: Any) -> list[str]:
+    """The uuid of every zone that pours copper (no rule area), on the board and in its footprints."""
+    zones = [n for n in root.children if not n.is_atom and n.name == "zone"]
+    zones += [z for fp in root.children if not fp.is_atom and fp.name == "footprint"
+              for z in fp.children if not z.is_atom and z.name == "zone"]
+    return [raw_geometry.direct_uuid(z) or "(no uuid)" for z in zones if raw_geometry.child(z, "keepout") is None]
 
 
 def _net_number(node: Any) -> int | None:
@@ -1721,6 +1852,7 @@ def _check_net_reconciliation(
             + "; ".join(moves)
             + ". Not removed as an orphan because "
             + "; ".join(f"{old}: {'; '.join(blocked_stale[old])}" for old in sorted(blocked_stale))
+            + f". Remove what uses the net ({_DELETE_COPPER}; {_DELETE_ZONE}), then run propose_schematic_import again"
         )
 
 
@@ -1864,6 +1996,11 @@ def _plan_board(
     conflicting = _conflicting_copper(pcb_path, swaps) if remove_conflicting_copper else []
     net_map, leaving, not_linked = _net_map(pcb_path, pads, pin_net, present, renetted, set(nets),
                                             {c["uuid"] for c in conflicting}, {w["reference"] for w in swaps})
+    held = _held_pads(pcb_path, renetted, pads, pin_net, present, net_map, swaps, {c["uuid"] for c in conflicting})
+    kept_back = {(h["reference"], h["pad"]) for h in held}
+    renetted = [r for r in renetted if (r["reference"], str(r["pad"])) not in kept_back]
+    # a pad that changes its net while the copper of its old net stays: every stored fill may be out of date
+    refill = _copper_zones(write_layer.load(pcb_path)) if any(r["board_net"] not in net_map for r in renetted) else []
     removable, blocked_stale = _stale_net_evidence(pcb_path, stale, leaving) if stale else ({}, {})
     _check_net_reconciliation(pin_net, pads, present, blocked_stale)
     hashed: dict[str, Any] = {"swaps": [(w["reference"], w["schematic"], w["file_sha256"]) for w in swaps]} if replace_footprints else {}
@@ -1871,6 +2008,8 @@ def _plan_board(
         hashed["align"] = align
     if remove_conflicting_copper:
         hashed["conflicting_copper"] = sorted(c["uuid"] for c in conflicting)
+    if held:
+        hashed["pads_held"] = [(h["reference"], h["pad"], [i["uuid"] for i in h["items"]]) for h in held]
     digest = hashlib.sha256(
         json.dumps(
             {
@@ -1902,6 +2041,9 @@ def _plan_board(
         "swaps": swaps,
         "orphans": orphans,
         "renetted": renetted,
+        "pads_held": held,
+        "zones_to_refill": refill,
+        "sheet_files": list(tree.files),
         "pads_not_in_netlist": _pads_not_in_netlist(pads, pin_net, present & set(components)),
         "net_class_changes": class_changes,
         "net_rules_not_checked": rules_unchecked,
@@ -2347,6 +2489,7 @@ def propose_schematic_import(
         return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
     sch = Path(schematic_path) if schematic_path else src.with_suffix(".kicad_sch")
     checkpoint.mark_file(sch)
+    checkpoint.mark_file(sch.with_suffix(".kicad_pro"))
     if not sch.is_file():
         return {"status": "incomplete", "reason": f"schematic not found: {sch}"}
     if columns < 1 or spacing <= 0:
@@ -2366,11 +2509,17 @@ def propose_schematic_import(
         swap["align"] = align
     if remove_conflicting_copper:  # no new key without the opt-in: the plan hash stays as before
         swap["remove_conflicting_copper"] = True
+    own_sheet = _norm(sch) == _norm(src.with_suffix(".kicad_sch"))
+    if replace_footprints and not own_sheet:  # the swap's parity check reads the sheet beside the board
+        return {"status": "error", "reason": f"replace_footprints reads the board's own schematic, {src.with_suffix('.kicad_sch').name}: "
+                "leave schematic_path out, or import without replace_footprints"}
     out_dir = Path(output_dir) if output_dir else _default_output_dir(src)
     problem = _output_dir_problem(src, out_dir)
     if problem:
         return {"status": "error", "reason": problem}
     try:
+        for sheet in whole_sheets.read_project(walk_sheet_tree(sch)).tree.files:  # issue 928: recorded before the plan reads it
+            checkpoint.mark_file(sheet)
         plan = _plan(src, sch, staging_origin, columns, spacing, footprint_dirs, netlist_exporter, **swap)
     except _Blocked as exc:
         return {"status": "blocked", "revision_token": None, "reason": str(exc)}
@@ -2418,8 +2567,8 @@ def propose_schematic_import(
         **swap,
         **({"accept_broken_by": accepted} if accepted else {}),
     }
-    try:  # the schematic may lie outside the board's directory tree: hashed on its own too
-        token = _PENDING.issue(src, payload, extra_files=(sch,))
+    try:  # the schematic may lie outside the board's directory tree: its sheets and project file are hashed on their own too
+        token = _PENDING.issue(src, payload, extra_files=(sch, sch.with_suffix(".kicad_pro"), *plan["sheet_files"]))
     except checkpoint.Refused as exc:
         return {"status": "incomplete", "reason": str(exc)}
     return {
@@ -2427,6 +2576,7 @@ def propose_schematic_import(
         "revision_token": token,
         "output_pcb": str(out_dir / src.name),
         "note": (
+            _first_lines(plan) +
             "creates a new board revision; the original is untouched. Footprints are staged on a grid "
             "(not placed). Call confirm_schematic_import with this revision_token to apply."
         ),
@@ -2612,6 +2762,27 @@ def _tag_counts(root: Any) -> Counter:
     return write_layer.saved_tag_counts(root)  # a KiCad 10 board is saved without net declarations (issue 226)
 
 
+def _split_net_problem(tmp_pcb: Path, src: Path, plan: dict) -> tuple[str, str, Any, Any] | None:
+    """Issue 928: where a pad left a net that goes on, every track, arc and via of that net keeps its net in a
+    kicad-cli save of the revision (a difference the source already had is not this import's)."""
+    from boardproof import net_propagation
+
+    nets = {r["board_net"] for r in plan["renetted"] if r["board_net"] not in plan["net_map"]}
+    root = write_layer.load(tmp_pcb)
+    table = net_table(root)
+    ids = {raw_geometry.direct_uuid(n) for n in root.children
+           if not n.is_atom and n.name in _COPPER_ITEMS and net_name(n, table) in nets} - {None}
+    check = net_propagation.check_written(tmp_pcb, ids)
+    if check["ok"]:
+        return None
+    if check["net_differences"]:
+        net_propagation._mark_in_source(check, write_layer.load(src), tmp_pcb)
+        if all(d.get("in_source") for d in check["net_differences"]):
+            return None
+    return (f"copper of a net that a pad left takes another net in KiCad: {check['reason']}", "net propagation",
+            "the written net", check["net_differences"])
+
+
 def _pad_nets(root: Any) -> dict[tuple[str, str], set[str]]:
     out: dict[tuple[str, str], set[str]] = {}
     for fp in root.children:
@@ -2703,6 +2874,9 @@ def _verify(
             continue
         for node in net.nodes:
             wanted[(node.reference, node.pin)] = net.name
+    held = {(h["reference"], h["pad"]): h["board_net"] for h in plan["pads_held"]}
+    only_held = {n.name for n in netlist.nets if n.name and n.nodes and all((x.reference, str(x.pin)) in held for x in n.nodes)}
+    wanted.update({key: old for key, old in held.items() if key in wanted})
     for key, name in sorted(wanted.items()):
         if key not in pads:
             return f"{key[0]}.{key[1]}: pad does not exist on the board", f"pad {key[0]}.{key[1]}", name, None
@@ -2727,7 +2901,7 @@ def _verify(
     if write_layer.drops_net_declarations(fresh):  # saved without declarations (issue 226): the pads hold the names
         board_nets = set().union(*_pad_nets(fresh).values()) - {""}
     netlist_nets = {n.name for n in netlist.nets if n.name}
-    if board_nets != netlist_nets:
+    if not netlist_nets - only_held <= board_nets <= netlist_nets:
         return (
             "net names on the board differ from the kicad-cli netlist",
             "net names", sorted(netlist_nets), sorted(board_nets),
@@ -2755,6 +2929,14 @@ def _build_revision(
     )
 
 
+def _held_nodes(root: Any, plan: dict) -> list[Any]:
+    """The pad nodes of the held pads (every pad of the number that is on the held net)."""
+    held = {(h["reference"], h["pad"]): h["board_net"] for h in plan["pads_held"]}
+    return [pad for fp in root.children if not fp.is_atom and fp.name == "footprint"
+            for pad in fp.children if not pad.is_atom and pad.name == "pad" and pad.values
+            and (key := (_reference_of(fp), str(pad.values[0]))) in held and net_name(pad) == held[key]]
+
+
 def _build_inner(
     src: Path,
     sch: Path,
@@ -2769,7 +2951,9 @@ def _build_inner(
         src, tmp, outputs=(f"{src.parent.name}_imported", f"{src.parent.name}_prepared"),
         skip_suffixes=(".kicad_net",), max_bytes=_MAX_COPY_BYTES,
     )
-    tmp_sch = tmp / sch.name
+    own = src.with_suffix(".kicad_sch")
+    # issue 928: the proposal's schematic is read; the project's own sheet from the copy, any other where it lies
+    tmp_sch = tmp / own.name if _norm(sch) == _norm(own) else sch
     # Plan against the copy so netlist, library files and board are one consistent snapshot.
     plan = _plan(
         tmp_pcb, tmp_sch, entry["staging_origin"], entry["columns"], entry["spacing"],
@@ -2829,7 +3013,12 @@ def _build_inner(
         plan["field_differences"] = _not_written_fields(board._sexp, plan)
     _sync_fields(board._sexp, plan, sync["targets"], sync["remove_extra"])
     _sync_sheets(board._sexp, plan["sheet_links"])
+    kept_back = _held_nodes(board._sexp, plan)
+    held_nets = [(pad, copy.deepcopy(pad.find("net"))) for pad in kept_back]
     stats = board.assign_nets_from_netlist(plan["netlist"])
+    for pad, net in held_nets:  # issue 928: a held pad keeps the (net ...) it had
+        now = pad.find("net")
+        pad.children[pad.children.index(now)] = net
     _set_pin_data(board._sexp, plan["netlist"])
     _rename_copper(board._sexp, plan["net_map"])
     _remove_stale_nets(board._sexp, plan)
@@ -3727,6 +3916,7 @@ def _verify_revision(tmp: Path, state: dict) -> dict:
     problem = problem or _renamed_problem(fresh, state["plan"])
     problem = problem or _swap_problem(fresh, state.get("swapped", {}), state.get("gone"))
     problem = problem or _swap_net_problem(tmp_pcb, {s["reference"] for s in state["plan"]["swaps"]})
+    problem = problem or _split_net_problem(tmp_pcb, state["src"], state["plan"])
     excluded: list[dict] = []
     unconnected: list[dict] = []
     routing: list[dict] = []
@@ -3824,6 +4014,7 @@ def confirm_schematic_import(
                        "does not give them; KiCad's Update PCB from Schematic would clear it; ")
     result = {
         "status": "imported",
+        **({"attention": _first_lines(plan)} if plan["zones_to_refill"] or plan["pads_held"] else {}),
         "apply_revision": built["apply_revision"],
         "output_pcb": str(out_dir / src.name),
         **_confirm_lists(plan, detail),
@@ -3832,13 +4023,17 @@ def confirm_schematic_import(
         "verified": (
             "reloaded from disk: footprint set, raw positions, the net of every pad the kicad-cli netlist names, its "
             "pinfunction and pintype equal that netlist (added and swapped footprints have no other net"
-            + ("; the pads in pads_not_in_netlist keep a net it does not give them" if kept else "") + "); the synced footprints' Value, field values, dnp, exclude_from_bom and (where the sheets state it) exclude_from_pos_files equal the netlist, "
+            + ("; the pads in pads_not_in_netlist keep a net it does not give them" if kept else "")
+            + ("; the pads in pads_held keep their old net" if plan["pads_held"] else "") + "); the synced footprints' Value, field values, dnp, exclude_from_bom and (where the sheets state it) exclude_from_pos_files equal the netlist, "
             "their other properties changed only in value; the sheet name, sheet file and path of every footprint with a symbol equal the netlist (but those in sheet_values_kept), "
             "the others and the rule areas are unchanged; kicad-cli DRC before and after: no new error, and "
             + ("the unconnected items and accepted losses that needs_routing lists" if todo else "no new unconnected item")
         ),
         "note": (
-            unfinished +
+            _first_lines(plan) + unfinished +
+            ("" if _norm(sch) == _norm(src.with_suffix(".kicad_sch")) else
+             f"The schematic read is not the board's own: the revision holds the project's {src.with_suffix('.kicad_sch').name} "
+             "unchanged, so a check of the revision compares it with that sheet. ") +
             "footprints are staged, not placed; placement, rules and outline are separate steps. "
             "This is not a routing or done claim: only verify_board produces one."
         ),

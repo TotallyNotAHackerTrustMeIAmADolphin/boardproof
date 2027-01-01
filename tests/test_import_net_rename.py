@@ -95,9 +95,15 @@ def test_rename_to_a_new_net_with_copper_is_applied(rev: Path, tmp_path: Path) -
     assert [name for _, name in si._copper_items(out, {"/UPDI", "/UPDI_NEW"})] == ["/UPDI_NEW"]
 
 
+def _split_apart(root) -> None:
+    """Issue 928: both LED_A labels get a name of their own, so no pad stays on /LED_A."""
+    _relabel_first("LED_A", "LED_X")(root)
+    _relabel_first("LED_A", "LED_Y")(root)
+
+
 def test_a_split_is_refused_naming_both_sides(rev: Path, tmp_path: Path) -> None:
     _stub(rev, "/LED_A")
-    _edit_sch(rev.parent, _relabel_first("LED_A", "LED_X"))
+    _edit_sch(rev.parent, _split_apart)
     result = si.propose_schematic_import(rev, output_dir=tmp_path / "out2")
     assert result["status"] == "blocked" and result["revision_token"] is None, result
     assert "split: /LED_A" in result["reason"] and "/LED_X" in result["reason"], result
@@ -646,7 +652,7 @@ def test_an_island_is_refused_when_another_old_net_moves_to_the_same_name(rev: P
 
 def test_an_island_is_refused_in_a_split(rev: Path, tmp_path: Path) -> None:
     _island(rev)
-    _edit_sch(rev.parent, _relabel_first("LED_A", "LED_X"))
+    _edit_sch(rev.parent, _split_apart)
     assert "split: /LED_A" in _refused(rev, tmp_path)
 
 
