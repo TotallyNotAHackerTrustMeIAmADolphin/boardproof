@@ -71,7 +71,7 @@ HOW_TO_ROUTE = (
     "start of that, not the end, and more router runs or a router of your own are the known mistake. Hand routing includes "
     "the placement: per area first see with render_board_placement (load_toolset placement) whether moving, turning or "
     "swapping a part that is not fixed removes a crossing, via or detour; take out its old tracks, then place_footprints. Then "
-    "query_board_window, add_traces (board-local: subtract origin_mm), pcb_run_drc (load_toolset verification), "
+    "query_board_window, add_traces (board-local: subtract origin_mm; read copper_shorts in its answer), pcb_run_drc (load_toolset verification), "
     "render_board_routing (load_toolset diagnostics), and open the picture before the next area. To redraw: "
     "propose_track_window_clear and propose_via_edits (page mm, not board-local; confirm_track_edit; unlock with "
     "lock_copper locked=false first). Pictures judge how "

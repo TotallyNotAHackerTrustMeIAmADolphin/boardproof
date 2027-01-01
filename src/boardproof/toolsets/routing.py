@@ -3044,7 +3044,7 @@ def _planned_answer(path: Path, root: Any, nodes: list, origin: Any, output_dir:
                     frame: dict, detail: bool) -> dict:
     """``add_traces(dry_run=True)``: what the write would measure, and a picture with the tracks drawn in."""
     status = decoupling_copper.INCOMPLETE if copper and decoupling_copper.damaged(copper) else "complete"
-    answer = {"status": status, "dry_run": True, "added": 0, "would_add": len(nodes), "errors": [], **report, **copper, **frame}
+    answer = {**copper, "status": status, "dry_run": True, "added": 0, "would_add": len(nodes), "errors": [], **report, **frame}
     if not nodes:
         return answer
     try:
@@ -3082,7 +3082,7 @@ def build(mcp: MCPServer) -> list[str]:
         share; pin_tracks names what was taken and the points written. Refused: a pad name that names no
         pad or several, pads of different nets or on no net, a pad without proven copper at its point on
         the layer, a net class width that cannot be read. Which layer and way is free is not searched:
-        read copper_hits.
+        read copper_shorts, copper_counts and copper_summary.
 
         start and end are required in a segment spec.
         Defaults there: width_mm 0.25, layer "F.Cu", net none; the net class width is not read, so
@@ -3101,7 +3101,7 @@ def build(mcp: MCPServer) -> list[str]:
         the render_board_routing call (toolset diagnostics) that draws the area of the new tracks with
         1 mm round it, its arguments filled in.
 
-        dry_run=true writes nothing: the same answer with would_add, the copper_hits of the planned
+        dry_run=true writes nothing: the same answer with would_add, the copper fields of the planned
         tracks and picture (a PNG in output_dir, else in the temporary folder) of their area with the
         tracks outlined, pad names and the board-local grid. The KiCad net check of a write does not run.
 
@@ -3117,10 +3117,11 @@ def build(mcp: MCPServer) -> list[str]:
         corrected; the board file is never saved by KiCad. The check costs one kicad-cli DRC with
         zone refill per call that writes; if it fails or times out, the result is incomplete.
 
-        The new tracks are also measured against other nets' copper: copper_hits (per new track, by uuid; one record per
-        pair of items: short, clearance_fault or not_judged), copper_counts, zone_refill, copper_check and copper_summary. The result is incomplete when they name something or
-        the copper was not fully checked. At most 50 rows of copper_hits are listed; detail=true lists every one. Not checked: board edge clearance, keepouts, hole-to-hole, net ties, copper
-        graphics. check_copper=false skips this check, and the result is then incomplete: nothing was checked.
+        The new tracks are also measured against other nets' copper, and the answer leads with copper_shorts (new_item
+        is the new track's uuid), copper_summary and counts, with copper_check. detail=true adds copper_hits and
+        zone_refill; without it they are in the file copper_full_lists.path names. The result is incomplete when
+        something is found or the copper was not fully checked. Not checked: board edge clearance, keepouts,
+        hole-to-hole, net ties, copper graphics. check_copper=false skips this check, and the result is then incomplete: nothing was checked.
         """
         path = Path(pcb_path)
         if not path.is_file():
@@ -3224,7 +3225,7 @@ def build(mcp: MCPServer) -> list[str]:
                     return {"status": "error", "ok": False, "code": exc.code, "reason": str(exc)}
                 return _incomplete(f"traces added in memory but save failed: {exc}", added=added)
             try:
-                after = write_layer.load(path) if check_copper else None
+                after = write_layer.load(path)
             except Exception:  # noqa: BLE001 - the copper report then says so
                 after = None
             copper = decoupling_copper.of_change(path, unchanged, after, set(), check=check_copper, detail=detail)
@@ -3233,12 +3234,12 @@ def build(mcp: MCPServer) -> list[str]:
             check = net_propagation.check_written(path, written)
             if not check["ok"]:
                 reason = "; ".join(filter(None, (check["reason"], _unlocked(locked, skipped, report).get("reason"))))
-                return _incomplete(reason, added=added, errors=errors,
-                                   net_differences=check["net_differences"], **report, **copper, **frame, look=_track_edit.LOOK_NOTE,
-                                   picture_call=_picture_call(pcb_path, new, output_dir))
+                return {**copper, **_incomplete(reason, added=added, errors=errors,
+                                                net_differences=check["net_differences"], **report, **frame,
+                                                look=_track_edit.LOOK_NOTE, picture_call=_picture_call(pcb_path, new, output_dir))}
 
         status = decoupling_copper.INCOMPLETE if copper and decoupling_copper.damaged(copper) else "complete"
-        answer = {"status": status, "added": added, "errors": errors, **report, **copper, **frame,
+        answer = {**copper, "status": status, "added": added, "errors": errors, **report, **frame,
                   **({"look": _track_edit.LOOK_NOTE, "picture_call": _picture_call(pcb_path, new, output_dir)} if added else {})}
         return {**answer, **_unlocked(locked, skipped, answer)}
 
@@ -3902,14 +3903,17 @@ def build(mcp: MCPServer) -> list[str]:
         description=(
             "Add multiple traces to a PCB in one batch call -- never loop this one segment at a time. "
             + _PIN_TRACKS_RULE +
-            "The new tracks are measured against other nets' copper: copper_hits (per new track, one record per pair of items: short, clearance_fault or not_judged), copper_counts, zone_refill, "
-            "copper_check and copper_summary; status is incomplete when they name something or the copper was not fully checked. "
+            "The new tracks are measured against other nets' copper, and the answer leads with copper_shorts (new_item, net, item, item_net, "
+            "and item_id where the item has a uuid; the first 50 without detail=true), then copper_summary, copper_counts, zone_refill_count and copper_check; detail=true "
+            "adds copper_hits (per new track, one record per pair of items: short, clearance_fault or not_judged), zone_refill and every "
+            "reason, which without it are in the file copper_full_lists.path names. "
             "dry_run=true writes nothing and looks first: the same answer with would_add, and picture (a PNG in output_dir, else in the "
             "temporary folder) of the area with the planned tracks outlined, pad names and the board-local grid; the KiCad net check of a "
             "write does not run then. After a write, picture_call is the render_board_routing call (load_toolset diagnostics) that draws "
             "the area of the new tracks with 1 mm round it, its arguments filled in. "
             "Not checked: board edge clearance, keepouts, hole-to-hole, net ties, copper graphics, connectivity of the board. "
-            "check_copper=false skips this measurement (status incomplete: nothing was checked). At most 50 rows are listed; detail=true lists every one. "
+            "Keep check_copper on: KiCad gives a track that touches only another net's copper that net, so its DRC can show no short there. "
+            "check_copper=false skips this measurement (status incomplete: nothing was checked). "
             "Only a verify_board PASS may be reported as routed or done. "
             "locked=true writes them locked. "
             + _TRACE_FRAME_RULE + " " + write_layer.LOCK_SENTENCE

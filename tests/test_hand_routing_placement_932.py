@@ -28,7 +28,7 @@ def test_the_hand_work_loop_names_the_placement_step_and_its_tool_in_order() -> 
              "`place_footprints` (`check_copper` on)", "`add_traces`", "`pcb_run_drc`", "open the picture")
     places = [loop.index(step) for step in steps]
     assert places == sorted(places)
-    for word in ("`placement`", "`copper_hits`", "`lost_connections`", "`zone_refill`", "**A part stays**"):
+    for word in ("`placement`", "read `copper_shorts` and `copper_summary`; `detail=true` adds `copper_hits`", "`lost_connections`", "`zone_refill`", "**A part stays**"):
         assert word in loop
     stays = loop[loop.index("**A part stays**") :]
     for word in ("when it is locked", "connector or hole", "decoupling capacitor", "repeated block", "the user or a decision", "name it"):

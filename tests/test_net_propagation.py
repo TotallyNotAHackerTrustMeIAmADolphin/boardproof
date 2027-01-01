@@ -75,7 +75,7 @@ def test_v1_add_traces_is_incomplete_naming_uuid_and_both_nets(small_board):
 
 @pytest.mark.parametrize("spec", [V2, V3], ids=["V2", "V3"])
 def test_v2_v3_keep_their_net_and_the_short(small_board, spec):
-    result = _add_traces()(str(small_board), [spec])
+    result = _add_traces()(str(small_board), [spec], detail=True)
     assert result["status"] == "incomplete" and result["added"] == 1, result  # the short is named at once (issue 894)
     assert any(h["touches"] for rows in result["copper_hits"].values() for h in rows), result
     graded = verify_board.verify_board(small_board, parity="required")
