@@ -214,3 +214,113 @@ def with_net_check(result: dict, before: Any, written: str | Path) -> dict:
     if "ok" in result:
         out["ok"] = False
     return out
+
+
+# --- the whole board, for the tools that report DRC figures (issue 927) -----
+
+FIRST_ITEMS = 5
+COMPARED = ("the net of every track, arc, via and top-level copper shape (pads and zones keep their net in KiCad, "
+            "copper inside a footprint is not compared)")
+
+
+# Tool-text sentence for the tools whose drc_before / drc_after carry the comparison (issue 927).
+FIGURES_SENTENCE = (
+    "KiCad's DRC judges the nets KiCad gives the copper, not the file's: a block of DRC figures where they differ, or "
+    "where they were not compared, starts with net_warning and holds net_comparison (count, first items), and its "
+    "counts of 0 do not hold."
+)
+
+
+def board_check(pcb_path: str | Path, *, save: Callable[[Path], Any] | None = None) -> dict:
+    """:func:`check_written` over every item of ``pcb_path`` (the comparison ``verify_board`` makes), as
+    ``{"status": "complete", "net_differences": count, "items": the first ones}`` or ``{"status": "not_compared",
+    "reason": ...}``. An item also has its ``at_mm`` (page coordinates) and ``touched_by``: the copper of another
+    written net that meets it."""
+    try:
+        root = write_layer.load(pcb_path)
+        ids = set(copper_nets(root))
+    except Exception as exc:  # noqa: BLE001 - fail closed: unchecked is never clean
+        return {"status": "not_compared", "reason": f"the board's copper could not be read ({type(exc).__name__}: {exc})"}
+    check = check_written(pcb_path, ids, save=save)
+    found = check["net_differences"]
+    if not check["ok"] and not found:
+        return {"status": "not_compared", "reason": check["reason"]}
+    out: dict = {"status": "complete", "net_differences": len(found), "compared": COMPARED}
+    if found:
+        first = found[:FIRST_ITEMS]
+        out["items"] = [{"uuid": d["uuid"], "kind": d["kind"], "file_net": d["written_net"], "kicad_net": d["kicad_net"],
+                         **({"cause": d["cause"]["kind"]} if "cause" in d else {}), **place}
+                        for d, place in zip(first, _places(root, [d["uuid"] for d in first]), strict=True)]
+    return out
+
+
+def _places(root: Any, ids: list[str]) -> list[dict]:
+    """``at_mm`` and ``touched_by`` of each id; what cannot be read says so, never "nothing"."""
+    from boardproof import changed_copper, via_contact  # lazy: as in check_written
+
+    try:
+        items = changed_copper._read_items(root, [])[0]
+    except Exception as exc:  # noqa: BLE001
+        return [{"at_mm": "not_read", "touched_by": f"not_read: {exc}"} for _ in ids]
+    out = []
+    for uid in ids:
+        item = items.get(uid)
+        if item is None:  # a copper shape, or an id that a second item shares
+            out.append({"at_mm": "not_read", "touched_by": "not_read"})
+            continue
+        touched = {other.uuid: {**via_contact.row(other, layer), **({"at_mm": [round(v, 4) for v in other.at]} if other.at else {}),
+                                **({"measured_by_box": True} if layer in other.boxed else {})}
+                   for other, layer in via_contact.touching(items.values(), item)
+                   if other.kind != "zone" and other.net != item.net}
+        out.append({"at_mm": [round(v, 4) for v in item.at], "touched_by": list(touched.values())})
+    return out
+
+
+def warning_fields(check: dict, zero: str) -> dict:
+    """``net_warning`` (to be put first in the answer) and ``net_comparison`` for a ``board_check`` that does not prove
+    the DRC figures; ``{}`` when it does. ``zero``: the count that does not hold, for example "0 violations"."""
+    if check["status"] != "complete":
+        why = (f"the nets of the file and of KiCad were NOT compared ({check['reason']}), so a short that KiCad's DRC "
+               "does not list is not ruled out")
+    elif check["net_differences"]:
+        why = (f"KiCad gives {check['net_differences']} copper item(s) another net than the file does, and its DRC "
+               "judges KiCad's nets, so a short or wrong connection there is not listed (see net_comparison)")
+    else:
+        return {}
+    return {"net_warning": f"A count of {zero} does NOT hold here: {why}.", "net_comparison": check}
+
+
+def drc_with_comparison(pcb_path: str | Path) -> tuple[dict, dict]:
+    """``(report, board_check)`` from one DRC with refilled zones of ``pcb_path``: the run that saves a scratch copy
+    for the comparison gives the report. A run that fails raises."""
+    reports: list[dict] = []
+    failures: list[Exception] = []
+
+    def save(copy: Path) -> None:
+        try:
+            reports.append(kicad_cli.refill_and_save(copy, compare_only=True))
+        except Exception as exc:
+            failures.append(exc)
+            raise
+
+    check = board_check(pcb_path, save=save)
+    if failures:
+        raise failures[0]
+    if not reports:  # no copper to compare, or it could not be read: the DRC itself still runs
+        reports.append(kicad_cli.run_drc(pcb_path, refill_zones=True))
+    return reports[0], check
+
+
+def stands_against(root: Any, ids: list[str]) -> str:
+    """For a refusal: which of the items ``ids`` (and what meets them) carry other nets than each other in the file."""
+    said = []
+    try:
+        for uid, place in zip(ids, _places(root, ids), strict=True):
+            net = copper_nets(root).get(uid)
+            if net is None or not isinstance(place["touched_by"], list):
+                continue
+            said += [f"{net[0]} {uid} (net {net[1]!r}) at {place['at_mm']} meets {t['kind']} "
+                     f"{t.get('owner', t['uuid'])} (net {t['net']!r}) at {t.get('at_mm', 'not_read')}" for t in place["touched_by"]]
+    except Exception as exc:  # noqa: BLE001 - an explanation that cannot be read is not given
+        return f"which copper meets which could not be read ({exc})"
+    return "; ".join(said[:FIRST_ITEMS]) or "no copper of another net was found at these items"

@@ -1711,9 +1711,11 @@ ZONE_FILL_NOTE = (
 def _refilled_report(pcb_path: str | Path) -> dict:
     """One kicad-cli DRC of ``pcb_path`` with the zones refilled in memory, never saved (issue 917: against the
     stored fills new copper counts as errors that a refill removes). Call it on a scratch copy. Raises when KiCad
-    did not run or the report lacks a list, so that an unread board never counts as clean."""
+    did not run or the report lacks a list, so that an unread board never counts as clean. ``net_comparison``
+    (``net_propagation.board_check``) comes from the same run (issue 927)."""
     kicad_cli.ensure_kicad_cli_on_path()
-    report = kicad_cli.run_drc(pcb_path, refill_zones=True)
+    report, comparison = net_propagation.drc_with_comparison(pcb_path)
+    report["net_comparison"] = comparison
     for key in ("violations", "unconnected_items"):
         if not isinstance(report.get(key), list):
             raise kicad_cli.KicadCliError(f"the DRC report holds no list of {key}")
@@ -1728,6 +1730,7 @@ def _drc_counts(report: dict) -> dict:
     violations = report["violations"]
     cut = sorted(drc_limits.truncated_codes(report))
     return {
+        **net_propagation.warning_fields(report["net_comparison"], "0 errors"),
         "violation_count": len(violations),
         "error_count": sum(1 for v in violations if verify_board._severity_class(v) == "error"),
         "unconnected_count": len(report["unconnected_items"]),
@@ -3518,6 +3521,8 @@ def build(mcp: MCPServer) -> list[str]:
                       if counts.get("status") == "incomplete"]
         if unmeasured:
             confirmed.update(status="incomplete", reason="the route was applied, but not measured: " + "; ".join(unmeasured))
+        elif "net_warning" in drc_after:
+            confirmed.update(status="incomplete", reason=f"the route was applied, but drc_after: {drc_after['net_warning']}")
         if router_flags:
             confirmed["router_flags_acknowledged"] = router_flags
         return net_propagation.with_net_check(confirmed, before, pcb_path)
@@ -3599,7 +3604,8 @@ def build(mcp: MCPServer) -> list[str]:
             "zones refilled, give drc_before (the board's own findings) and drc_after: violation_count, "
             "error_count, unconnected_count, short_count; at_least names lists KiCad cut off. No refill is "
             "written (zone_fill_note: run propose_zone_refill). If a run fails the status is incomplete and "
-            "the route stays applied. "
+            "the route stays applied. " + net_propagation.FIGURES_SENTENCE + " With a net_warning in drc_after the "
+            "status is incomplete. "
             "These runs are not the acceptance gate: run verify_board on the board, and only its "
             "PASS may be reported as routed or done. A proposal flagged requires_acknowledgement is "
             "refused (token stays valid) unless acknowledge_router_flags=True. Flags: KRT "
@@ -3623,6 +3629,7 @@ def build(mcp: MCPServer) -> list[str]:
             "attempts), and propose the best-scoring attempt -- does NOT modify the board. Every count is from "
             "a DRC with the zones refilled on a scratch copy; drc_before holds the board's own findings before "
             "the route, and at_least marks counts at KiCad's list limit. If drc_before cannot be measured, the call is incomplete with no token. "
+            + net_propagation.FIGURES_SENTENCE + " "
             "escalation='board' (default) pins the board's own rules as a hard floor; 'fab' is an "
             "explicit opt-in to relax them and is graded for manufacturability against `manufacturer`; "
             "`config_id` picks the fab's rule set by name (required for eurocircuits); config_id applies "
