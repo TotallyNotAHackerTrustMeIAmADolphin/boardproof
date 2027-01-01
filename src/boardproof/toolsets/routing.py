@@ -3277,7 +3277,7 @@ def build(mcp: MCPServer) -> list[str]:
                 other = _other_router("freerouting") if isinstance(exc, KicadPythonUnavailable) else ""
                 return _incomplete(f"KiCad's Specctra export failed: {exc}" + other, attempts=attempts)
             try:
-                drc_before = _drc_before_route(Path(export["snapshot_pcb"]), tmp_root / "before")
+                drc_before = _drc_before_route(path, tmp_root / "before")
             except Exception as exc:  # noqa: BLE001 - without it no count can be told from the board's own
                 return _incomplete(f"DRC with refilled zones of the board before the route could not run, nothing routed: {exc}")
 
@@ -3596,7 +3596,7 @@ def build(mcp: MCPServer) -> list[str]:
             "categorize failures, retry with a targeted parameter adjustment (bounded, default 3 "
             "attempts), and propose the best-scoring attempt -- does NOT modify the board. Every count is from "
             "a DRC with the zones refilled on a scratch copy; drc_before holds the board's own findings before "
-            "the route, and at_least marks counts at KiCad's list limit. Without drc_before nothing is routed. "
+            "the route, and at_least marks counts at KiCad's list limit. If drc_before cannot be measured, the call is incomplete with no token. "
             "escalation='board' (default) pins the board's own rules as a hard floor; 'fab' is an "
             "explicit opt-in to relax them and is graded for manufacturability against `manufacturer`; "
             "`config_id` picks the fab's rule set by name (required for eurocircuits); config_id applies "

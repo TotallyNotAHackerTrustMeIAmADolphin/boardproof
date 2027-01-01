@@ -21,7 +21,7 @@ FIXTURE = Path(__file__).parent / "fixtures" / "zone_obstacle" / "zone_obstacle.
 
 # Board-local mm. ACROSS runs from R1 pad 2 to D1 pad 2, around D1 pad 1 and through the pour; SHORT joins R1's two pads (two nets).
 ACROSS = [{"start": a, "end": b, "width_mm": 0.25, "layer": "F.Cu", "net": "LED_ANODE"}
-          for a, b in zip([[13.5, 8.0], [13.5, 12.5], [21.27, 12.5]], [[13.5, 12.5], [21.27, 12.5], [21.27, 10.0]])]
+          for a, b in zip([[13.5, 8.0], [13.5, 12.5], [21.27, 12.5]], [[13.5, 12.5], [21.27, 12.5], [21.27, 10.0]], strict=True)]
 SHORT = {"start": [11.5, 8.0], "end": [13.5, 8.0], "width_mm": 0.25, "layer": "F.Cu", "net": "LED_ANODE"}
 
 
