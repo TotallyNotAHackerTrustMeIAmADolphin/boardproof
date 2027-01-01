@@ -162,6 +162,14 @@ kicad_file = false
 note = "Issue 635: writes each routing view PNG, drawn in memory with Pillow, into the caller's output directory; not a KiCad file."
 
 [[raw_write]]
+file = "placement_view.py"
+function = "render_board_placement"
+kind = "write_bytes"
+code = '''target.write_bytes(data)'''
+kicad_file = false
+note = "Issue 926: writes each placement picture PNG, drawn in memory with Pillow, into the caller's output directory; not a KiCad file."
+
+[[raw_write]]
 file = "_resistance_worker.py"
 function = "main"
 kind = "open"
@@ -675,6 +683,13 @@ function = "_picture"
 kind = "save"
 code = '''_with_strip(canvas.image, legend).save(data, format='PNG')'''
 note = "Issue 635: Pillow image save of the routing picture into a BytesIO in memory; not a KiCad file."
+
+[[high_level_save]]
+file = "placement_view.py"
+function = "_picture"
+kind = "save"
+code = '''out.save(data, format='PNG')'''
+note = "Issue 926: Pillow image save of the placement picture into a BytesIO in memory; not a KiCad file."
 
 [[high_level_save]]
 file = "current_density_map.py"
@@ -1536,6 +1551,13 @@ reaches = [
   "reduced_tables.py | _copy_settings | shutil.copytree",
   "reduced_tables.py | prepare | write_bytes",
   "verify_board.py | _copy_project | shutil.copytree",
+]
+
+[read_only_tool_writes.render_board_placement]
+reason = "Issue 926: writes the placement picture PNGs into the caller's output directory (the Pillow save goes into a BytesIO in memory); no KiCad file is written (tests/test_render_board_placement.py compares the board's bytes)."
+reaches = [
+    "placement_view.py | _picture | save",
+    "placement_view.py | render_board_placement | write_bytes",
 ]
 
 [read_only_tool_writes.check_bom_against_lcsc]

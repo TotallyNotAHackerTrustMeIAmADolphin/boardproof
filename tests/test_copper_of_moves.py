@@ -173,6 +173,7 @@ ONE_UNKNOWN = {
     "propose_reference_text_placement": (lambda f, p: f(p, ["R1", "NOPE"]), "proposed", "not_placed"),
     "propose_testpoint_placement": (lambda f, p: f(p, ["R1", "NOPE"]), "nothing_to_do", "refused"),
     "score_part_rotations": (lambda f, p: f(p, ["R1", "NOPE"]), "incomplete", "unknown_names"),
+    "render_board_placement": (lambda f, p: f(p, p + "-pictures", parts=["R1", "NOPE"]), "incomplete", "reason"),
 }
 
 
