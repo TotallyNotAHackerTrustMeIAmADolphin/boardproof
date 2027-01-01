@@ -428,6 +428,7 @@ def test_the_short_answer_stays_long_when_there_is_no_file_for_the_lists(pcb, mo
     monkeypatch.setenv(output_detail.ENV_VAR, "relative")
     result = _tool("place_footprints")(str(pcb), [ON_GND])
     assert result["copper_hits"]["R1"] and result["lost_connections"] and "error" in result["copper_full_lists"], result
+    assert "detail=true" not in result["copper_full_lists"]["error"], result  # a repeat would find nothing
 
 
 def test_a_proposal_keeps_its_full_copper_lists_outside_the_project(pcb) -> None:
@@ -436,3 +437,38 @@ def test_a_proposal_keeps_its_full_copper_lists_outside_the_project(pcb) -> None
     kept = Path(proposed["copper_full_lists"]["path"])
     assert not kept.is_relative_to(pcb.parent) and json.loads(kept.read_text(encoding="utf-8"))["lost_connections"]
     assert sorted(pcb.parent.rglob("*")) == before
+
+
+def test_following_the_advice_of_a_skipped_check_names_the_short(pcb) -> None:
+    _append(pcb, VIA)
+    place = _tool("place_footprints")
+    said = place(str(pcb), [ON_GND], check_copper=False)["copper_summary"]
+    assert "after a written move, move the parts back first" in said, said
+    place(str(pcb), [FREE], check_copper=False)  # back
+    again = place(str(pcb), [ON_GND])
+    assert "00000000-0000-4000-8000-000000000003" in [s.get("item_id") for s in again["copper_shorts"]], again
+
+
+def test_a_lost_connection_alone_makes_the_short_answer_incomplete(pcb) -> None:
+    result = _tool("place_footprints")(str(pcb), [FREE])
+    assert not any(result["copper_counts"].values()) and result["zone_refill_count"] == 0, result
+    assert result["status"] == "incomplete" and result["lost_connections_count"] == 1, result
+    assert "copper_full_lists.path" in result["copper_summary"], result
+
+
+def test_a_zone_refill_alone_makes_the_short_answer_incomplete(pcb) -> None:
+    ring = "(pts (xy 139 79) (xy 141 79) (xy 141 81) (xy 139 81))"
+    _with_footprint(pcb, '(zone (net 3) (net_name "GND") (layer "F.Cu") (uuid "00000000-0000-4000-8000-000000000011") '
+                         '(hatch edge 0.5) (connect_pads (clearance 0.2)) (min_thickness 0.25) (fill yes) '
+                         f'(polygon {ring}) (filled_polygon (layer "F.Cu") {ring}))')
+    result = _tool("place_footprints")(str(pcb), [{"reference": "G1", "x": 20, "y": 3}])
+    assert not any(result["copper_counts"].values()) and result["lost_connections_count"] == 0, result
+    assert result["status"] == "incomplete" and result["zone_refill_count"] == 1, result
+
+
+def test_the_short_answer_names_no_field_it_lacks_and_no_made_up_id(pcb) -> None:
+    result = _tool("add_traces")(str(pcb), [{"start": [3.0, 8.73], "end": [7.0, 8.73], "layer": "F.Cu", "net": "GND"}])
+    assert "(touches_hole in the full lists)" in result["copper_summary"], result
+    assert str(output_detail.KEPT_FILES) in result["copper_full_lists"]["holds"], result
+    assert not any(str(row.get("item_id", "")).startswith("no-uuid-") for row in result["copper_shorts"]), result
+    assert any("item_id" not in row for row in result["copper_shorts"]), result  # J1's pads carry no uuid

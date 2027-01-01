@@ -285,8 +285,9 @@ def _new_hits(src: Path, root_before: Any, found: dict, moved: set[str], selecte
             if shorts is not None and not told and record["finding"] == "short":
                 who = ({"reference": name, "pad": mine["owner"].rsplit(" pad ", 1)[-1]} if mine["kind"] == "pad"
                        else {"new_item": uuids[mine["uuid"]]})
-                shorts.append(who | {"net": mine["net"], "item": other["owner"] or other["kind"], "item_net": other["net"],
-                                     "item_id": uuids[other["uuid"]]})
+                item_id = uuids[other["uuid"]]  # "no-uuid-N" stands for an item that has none: not given as its id
+                shorts.append(who | {"net": mine["net"], "item": other["owner"] or other["kind"], "item_net": other["net"]}
+                              | ({} if item_id.startswith("no-uuid-") else {"item_id": item_id}))
                 told = True
         counts[record["finding"]] += 1
         counts["also_touching_a_hole"] += record["touches"] and record["touches_hole"]
@@ -402,9 +403,10 @@ def _summary(out: dict, key_name: str, detail: bool) -> str:
         if counts["not_judged"]:
             text.append("Not judged means that copper may touch and it was not decided whether that is a short: for example a "
                         "track or via without a net (KiCad gives it the net it touches), a pad measured by a box round its "
-                        "copper, or a value that was not resolved (see rule_dependent and reason).")
+                        "copper, or a value that was not resolved (see rule_dependent and reason"
+                        f"{'' if detail else ' in the full lists'}).")
         if counts["also_touching_a_hole"]:
-            text.append(f"{counts['also_touching_a_hole']} of these pairs also touch a hole (touches_hole).")
+            text.append(f"{counts['also_touching_a_hole']} of these pairs also touch a hole (touches_hole{'' if detail else ' in the full lists'}).")
     if check["status"] == "not_checked":
         why = "; ".join(str(r) for r in check["reasons"][:_REASONS])
         text.insert(0, f"Copper was NOT checked: {why}.")
@@ -434,8 +436,9 @@ def _skipped(root_after: Any, moved: set[str]) -> dict:
         else:
             if any(count.values()):
                 out["tracks_and_vias_under_moved_pads"] = count
-                text += (f" {count['tracks']} track(s) and {count['vias']} via(s) lie under the pads of the moved parts; "
-                         "call with check_copper on to have copper checked.")
+                text += (f" {count['tracks']} track(s) and {count['vias']} via(s) lie under the pads of the moved parts. "
+                         "To have them checked, call with check_copper on while the board still stands as before: after a "
+                         "written move, move the parts back first (a repeat does not count what the board already had).")
     return {"copper_summary": text, **out}
 
 
@@ -476,7 +479,9 @@ def of_change(src: Path, root_before: Any, root_after: Any, moved: set[str], *, 
     if hits or lost or zones or len(reasons) > _REASONS:
         kept = output_detail.keep_complete(full, src.parent)
         if "path" not in kept:
-            return {**full, "copper_full_lists": kept}
-        short["copper_full_lists"] = {**kept, "holds": "copper_hits, lost_connections, zone_refill and every reason"}
+            # its own words: the helper's advice to call again would find nothing after a written move
+            return {**full, "copper_full_lists": {"error": "no file could be written for the full lists, so this answer carries them"}}
+        short["copper_full_lists"] = {**kept, "holds": ("copper_hits, lost_connections, zone_refill and every reason; only the newest "
+                                                        f"{output_detail.KEPT_FILES} answer files are kept")}
         short["copper_summary"] += " The full lists are in the file copper_full_lists.path names."
     return short
