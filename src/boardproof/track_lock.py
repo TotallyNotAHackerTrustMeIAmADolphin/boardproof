@@ -11,6 +11,7 @@ locks every track in memory already.
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -103,11 +104,10 @@ def lock_for_router(pcb: Path, folder: Path) -> Path:
         return pcb
     folder.mkdir(parents=True, exist_ok=True)
     copy = folder / pcb.name
-    copy.write_bytes(pcb.read_bytes())
     for suffix in (".kicad_pro", ".kicad_prl", ".kicad_dru"):
         sibling = pcb.with_suffix(suffix)
         if sibling.is_file():
-            copy.with_suffix(suffix).write_bytes(sibling.read_bytes())
+            shutil.copyfile(sibling, copy.with_suffix(suffix))
     write_layer.save(root, copy)
     return copy
 

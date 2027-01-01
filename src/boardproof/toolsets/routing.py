@@ -1137,7 +1137,7 @@ def lost_copper(original_pcb: str | Path, routed_pcb: str | Path) -> list[dict]:
     original, routed = write_layer.load(original_pcb), write_layer.load(routed_pcb)
     nets, left = raw_geometry.net_table(original), raw_copper(routed)
     locked = {id(node) for node in track_lock.locked_items(original)}
-    origin = tuple(write_layer.load_pcb(original_pcb).board_origin)
+    origin = _track_edit.frame(Path(original_pcb)).get("origin_mm") or (0.0, 0.0)  # page frame where unknown
     lost = []
     for node in sorted(track_lock.items(original), key=lambda n: id(n) not in locked):  # locked ones match first
         key = _copper_key(node, nets)
@@ -3699,7 +3699,7 @@ def build(mcp: MCPServer) -> list[str]:
             "ses_import_incomplete (KiCad's import skipped items, put copper on no net, ignored polygon "
             "wires, added more copper than the session holds, or a count was unreadable), "
             "arcs_not_applied (the router's arcs are not applied; those connections stay open), "
-            "existing_copper_removed. Either backend flags existing_copper_removed when the routed copy removed or "
+            "existing_copper_removed. Either backend flags existing_copper_removed when the router's result removed or "
             "changed copper that was on the board; a locked item so changed is refused (locked_copper_changed). "
             "locked=true writes the new copper locked. "
             + checkpoint.BINDING_SENTENCE + " " + net_propagation.SENTENCE + " " + write_layer.LOCK_SENTENCE
