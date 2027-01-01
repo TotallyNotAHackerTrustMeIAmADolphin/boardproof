@@ -1078,7 +1078,7 @@ def build(mcp: MCPServer) -> list[str]:
                     "server (confirmed, expired after an hour, another tool's token, or none)")}
             board_path, poses, _, state = entry
             path = Path(pcb_path)
-            if not path.is_file() or not os.path.samefile(path, board_path):
+            if not path.is_file() or not Path(board_path).is_file() or not os.path.samefile(path, board_path):
                 return {"status": "incomplete", "ok": False, "code": "wrong_board", "reason": f"the proposal is for {board_path}, not {pcb_path}"}
             if (stale := checkpoint.binding_refusal(path, state)) is not None:
                 return stale
@@ -1942,7 +1942,7 @@ def build(mcp: MCPServer) -> list[str]:
             "references, pin 1 (a black dot on the pad numbered 1 or A1), without tracks and pours, on a millimetre grid with "
             "figures at the edge. Positions are BOARD-LOCAL millimetres, the frame of place_footprints, so a place read off the "
             "picture can be used as it is; the back side is seen from the front, not mirrored. The connections of each net are "
-            "straight lines, the shortest tree between its pads, routed or not: supply nets (by name, or power_nets) orange, "
+            "straight lines, the shortest tree between its pads, whether a track is there or not: supply nets (by name, or power_nets) orange, "
             "signals in other colours by net, dashed where one end is on the other side; ground (by name) is left out unless "
             "include_ground or nets names it, and listed in ground_left_out. Marked in red: capacitors that "
             "check_decoupling_placement flags and passives that check_passive_distance reports over its bound, with their "

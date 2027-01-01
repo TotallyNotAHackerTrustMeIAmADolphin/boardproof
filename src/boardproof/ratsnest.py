@@ -21,12 +21,12 @@ class Line:
     net: str
     a: int  # the caller's index of the pad at each end
     b: int
-    start: Point
-    end: Point
+    at_a: Point
+    at_b: Point
 
     @property
     def length(self) -> float:
-        return math.dist(self.start, self.end)
+        return math.dist(self.at_a, self.at_b)
 
 
 def tree(net: str, pads: list[tuple[int, Point]]) -> list[Line]:
@@ -57,20 +57,20 @@ def _turn(a: Point, b: Point, c: Point) -> int:
 
 
 def cross(a: Line, b: Line) -> bool:
-    one, two = _turn(a.start, a.end, b.start), _turn(a.start, a.end, b.end)
-    three, four = _turn(b.start, b.end, a.start), _turn(b.start, b.end, a.end)
+    one, two = _turn(a.at_a, a.at_b, b.at_a), _turn(a.at_a, a.at_b, b.at_b)
+    three, four = _turn(b.at_a, b.at_b, a.at_a), _turn(b.at_a, b.at_b, a.at_b)
     return one * two < 0 and three * four < 0
 
 
 def crossings(lines: list[Line]) -> tuple[int, Counter]:
     """``(how many pairs of lines of different nets cross, crossings per net)``."""
-    ordered = sorted(lines, key=lambda line: min(line.start[0], line.end[0]))
+    ordered = sorted(lines, key=lambda line: min(line.at_a[0], line.at_b[0]))
     per_net: Counter = Counter()
     count = 0
     for i, line in enumerate(ordered):
-        reach = max(line.start[0], line.end[0])
+        reach = max(line.at_a[0], line.at_b[0])
         for other in ordered[i + 1:]:
-            if min(other.start[0], other.end[0]) > reach:
+            if min(other.at_a[0], other.at_b[0]) > reach:
                 break
             if other.net != line.net and cross(line, other):
                 count += 1

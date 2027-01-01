@@ -36,7 +36,7 @@ SIDES = ("front", "back")
 _LAYER = {"front": "F.Cu", "back": "B.Cu"}
 _COURTYARD = {"front": "F.CrtYd", "back": "B.CrtYd"}
 NOTE = ("A picture to judge a placement, never evidence: it is no check and proves nothing about correctness. The lines are straight "
-        "connections between pad centres, whether routed or not; crossings and lengths are counted on the board plane, both sides together. "
+        "connections between pad centres, whether a track is there or not; crossings and lengths are counted on the board plane, both sides together. "
         "A part with no red mark is not proven to be placed well. Only verify_board gives a verdict on the board.")
 _STRIP = "No check, no verdict. Seen from the front, also the back side (not mirrored). mm, board-local."
 
@@ -60,6 +60,7 @@ class _Pad:
     at: Point  # the copper centre, board-local
     shapes: dict[str, list[tuple]]  # side -> shapes
     hole: list[tuple]
+    sides: set[str] = field(default_factory=set)  # where its lines are drawn: its copper, else its footprint's side
 
 
 @dataclass
@@ -124,6 +125,7 @@ def read_scene(root: Any, origin: Point) -> _Scene:
         raise rg.RawGeometryError("the board has no copper rows in its (layers ...) table")
     layers, table = [name for name, _ in rows], rg.net_table(root)
     scene = _Scene(origin)
+    index_of: dict[int, int] = {}
 
     def attempt(what: str, read: Any) -> None:
         try:
@@ -149,8 +151,23 @@ def read_scene(root: Any, origin: Point) -> _Scene:
         shapes = {side: _shift(copper.shapes[_LAYER[side]], origin) for side in SIDES if copper.shapes.get(_LAYER[side])}
         number = str(node.values[0]) if node.values else ""
         part.pads.append(len(scene.pads))
-        scene.pads.append(_Pad(len(scene.parts), number, "" if geometry.kind == "np_thru_hole" else net,
-                               (centre[0] - origin[0], centre[1] - origin[1]), shapes, _shift(copper.hole, origin)))
+        scene.pads.append(_Pad(index_of[id(part)], number, "" if geometry.kind == "np_thru_hole" else net,
+                               (centre[0] - origin[0], centre[1] - origin[1]), shapes, _shift(copper.hole, origin), set(shapes) or {part.side}))
+
+    def courtyard(node: Any, part: _Part, at: tuple[float, float, float], side: str, name: str) -> None:
+        area, broken, rings = courtyard_area.side_area(node, at[:2], at[2], _COURTYARD[side])
+        shapes = [area] if area is not None else [*rings, *broken]  # of a broken courtyard, what there is of it
+        outlines = []
+        for shape in shapes:
+            for one in getattr(shape, "geoms", [shape]):
+                if hasattr(one, "exterior"):
+                    outlines += [list(r.coords) for r in (one.exterior, *one.interiors)]
+                elif len(one.coords) > 1:
+                    outlines.append(list(one.coords))
+        if broken:
+            scene.unread.append({"item": f"{name} {_COURTYARD[side]}", "reason": "the courtyard outline is open, crossing or not usable"})
+        if outlines:
+            part.yards[side] = [[(x - origin[0], y - origin[1]) for x, y in ring] for ring in outlines]
 
     def footprint(node: Any) -> None:
         reference = rg.reference_of(node)
@@ -160,6 +177,8 @@ def read_scene(root: Any, origin: Point) -> _Scene:
         if layer is None or str(layer.values[0]) not in ("F.Cu", "B.Cu"):
             raise rg.RawGeometryError("its (layer ...) is neither F.Cu nor B.Cu")
         part = _Part(reference, "back" if str(layer.values[0]) == "B.Cu" else "front", (at[0] - origin[0], at[1] - origin[1]), at[2])
+        index_of[id(part)] = len(scene.parts)
+        scene.parts.append(part)
         for child in (c for c in node.children if not c.is_atom):
             if child.name == "pad":
                 number = child.values[0] if child.values and child.values[0] != "" else "?"
@@ -168,19 +187,7 @@ def read_scene(root: Any, origin: Point) -> _Scene:
             elif child.name == "zone":
                 attempt(f"a zone of {name}", lambda child=child: keepout(child))  # type: ignore[misc]
         for side in SIDES:
-            area, broken, rings = courtyard_area.side_area(node, at[:2], at[2], _COURTYARD[side])
-            shapes = [area] if area is not None else [*rings, *broken]  # of a broken courtyard, what there is of it
-            outlines = []
-            for shape in shapes:
-                for one in getattr(shape, "geoms", [shape]):
-                    if hasattr(one, "exterior"):
-                        outlines += [list(r.coords) for r in (one.exterior, *one.interiors)]
-                    elif len(one.coords) > 1:
-                        outlines.append(list(one.coords))
-            if broken:
-                scene.unread.append({"item": f"{name} {_COURTYARD[side]}", "reason": "the courtyard outline is open, crossing or not usable"})
-            if outlines:
-                part.yards[side] = [[(x - origin[0], y - origin[1]) for x, y in ring] for ring in outlines]
+            attempt(f"{name} {_COURTYARD[side]}", lambda side=side: courtyard(node, part, at, side, name))  # type: ignore[misc]
         if not part.yards:
             scene.no_courtyard.append(name)
         numbers = {scene.pads[i].number for i in part.pads} - {""}
@@ -193,7 +200,6 @@ def read_scene(root: Any, origin: Point) -> _Scene:
                     x0, y0, x1, y1 = view._box_of(shapes)
                     points += [(x0, y0), (x1, y1)]
         part.box = _hull(points) or (part.at[0], part.at[1], part.at[0], part.at[1])
-        scene.parts.append(part)
 
     for node in (c for c in root.children if not c.is_atom):
         if node.name == "footprint":
@@ -207,7 +213,8 @@ def read_scene(root: Any, origin: Point) -> _Scene:
             [(x - origin[0], y - origin[1]) for x, y in view._outline_points(item)]))
     points = [p for ring in scene.outline for p in ring]
     for part in scene.parts:
-        points += [(part.box[0], part.box[1]), (part.box[2], part.box[3])]  # type: ignore[index]
+        if part.box is not None:
+            points += [(part.box[0], part.box[1]), (part.box[2], part.box[3])]
     scene.box = _hull(points)
     return scene
 
@@ -232,13 +239,13 @@ def _connections(scene: _Scene, nets: list[str] | None, parts: list[str] | None,
     counted: list[ratsnest.Line] = []
     left_out: list[str] = []
     for net, pads in sorted(every.items()):
-        named = nets is not None and any(fnmatchcase(net, p) for p in nets)
+        named = nets is not None and _matches(net, nets)
         if nets is not None and not named:
             continue
         lines = ratsnest.tree(net, pads)
         if parts is not None:
             lines = [line for line in lines
-                     if any(fnmatchcase(scene.parts[scene.pads[i].part].reference, p) for i in (line.a, line.b) for p in parts)]
+                     if any(_matches(scene.parts[scene.pads[i].part].reference, parts) for i in (line.a, line.b))]
         if kinds[net] == "ground":
             if not (include_ground or named):
                 left_out.append(net)
@@ -274,12 +281,19 @@ def _marks(path: Path, root: Any, scene: _Scene, power_nets: list[str] | None) -
         i, j = min(((i, j) for i in ends[0] for j in ends[1]), key=lambda ij: math.dist(scene.pads[ij[0]].at, scene.pads[ij[1]].at))
         into.append({**row, "_ends": (i, j), "_label": label})
 
+    def run(check: Any, **kwargs: Any) -> dict:
+        try:
+            return check(path, power_nets=power_nets, board_root=root, **kwargs)
+        except Exception as exc:  # noqa: BLE001 - said in not_judged, never counted as nothing far
+            return {"status": "error", "reason": f"{type(exc).__name__}: {exc}"}
+
     every: dict = {}
-    report = decoupling_check.check_decoupling_placement(path, power_nets=power_nets, board_root=root, every=every)
+    report = run(decoupling_check.check_decoupling_placement, every=every)
     if report.get("status") == "error":
         marks.gaps["check_decoupling_placement"] = [f"not run: {report.get('reason')}"]
     else:
-        if gaps := every["summary"]["coverage_gaps"]:
+        gaps = [*every["summary"]["coverage_gaps"], *([] if every["capacitors"]["all_listed"] else ["not_all_rows_listed"])]
+        if gaps:
             marks.gaps["check_decoupling_placement"] = gaps
         for row in every["capacitors"]["items"]:
             if row["status"] == "ok":
@@ -289,7 +303,7 @@ def _marks(path: Path, root: Any, scene: _Scene, power_nets: list[str] | None) -
             line({"capacitor": row["capacitor"], "pin": f"{near['ic']}.{near['pin']}", "gap_mm": near["gap_mm"], "status": row["status"]},
                  (row["capacitor"], row["supply_pad"]), (near["ic"], near["pin"]), row["net"],
                  f"{row['capacitor']} to {near['ic']}.{near['pin']}: {word} {near['gap_mm']:.1f} mm", marks.capacitors)
-    report = passive_distance.check_passive_distance(path, power_nets=power_nets, detail=True, board_root=root)
+    report = run(passive_distance.check_passive_distance, detail=True)
     if report.get("status") == "error":
         marks.gaps["check_passive_distance"] = [f"not run: {report.get('reason')}"]
     else:
@@ -343,7 +357,7 @@ def _overlap_rings(a: _Part, b: _Part, side: str) -> list[list[Point]]:
 
     common = areas(a).intersection(areas(b))
     rings = [list(g.exterior.coords) for g in getattr(common, "geoms", [common]) if hasattr(g, "exterior") and not g.is_empty]
-    if rings or (a.yards.get(side) and b.yards.get(side)):
+    if rings:  # else they meet at their pads or count by their boxes: the overlap is listed, so it is marked
         return rings
     x0, y0, x1, y1 = (max(a.box[0], b.box[0]), max(a.box[1], b.box[1]),  # type: ignore[index]
                       min(a.box[2], b.box[2]), min(a.box[3], b.box[3]))  # type: ignore[index]
@@ -351,7 +365,12 @@ def _overlap_rings(a: _Part, b: _Part, side: str) -> list[list[Point]]:
 
 
 def _on_side(pad: _Pad, side: str) -> bool:
-    return side in pad.shapes
+    return side in pad.sides
+
+
+def _matches(name: str, patterns: list[str]) -> bool:
+    """A name as the file or KiCad writes it, or a * ? pattern; a name with [ ] matches itself."""
+    return any(one == p or fnmatchcase(one, p) for one in (name, view._unescaped(name)) for p in patterns)
 
 
 class _Labels:
@@ -422,7 +441,7 @@ def _picture(scene: _Scene, side: str, box: Box, dpi: int, lines: list[ratsnest.
         for a, b in zip(ring, ring[1:], strict=False):
             _draw_line(canvas, draw, a, b, _EDGE, 2)
 
-    shown = [p for p in scene.parts if p.side == side or any(_on_side(scene.pads[i], side) for i in p.pads) or side in p.yards]
+    shown = [p for p in scene.parts if p.box is not None and (p.side == side or any(_on_side(scene.pads[i], side) for i in p.pads) or side in p.yards)]
     for pad in scene.pads:
         if shapes := pad.shapes.get(side):
             canvas.fill(shapes, _PADS[side], 0.9, edge=view._darker(_PADS[side]))
@@ -443,7 +462,7 @@ def _picture(scene: _Scene, side: str, box: Box, dpi: int, lines: list[ratsnest.
     for line in sorted(lines, key=lambda ln: kinds[ln.net] == "power"):
         a, b = scene.pads[line.a], scene.pads[line.b]
         if _on_side(a, side) or _on_side(b, side):
-            _draw_line(canvas, draw, line.start, line.end, _net_colour(line.net, kinds[line.net]), 2,
+            _draw_line(canvas, draw, line.at_a, line.at_b, _net_colour(line.net, kinds[line.net]), 2,
                        dashed=not (_on_side(a, side) and _on_side(b, side)))
     for part in shown:
         for i in part.pads:
@@ -602,7 +621,7 @@ def render_board_placement(pcb_path: str, output_dir: str, *, sides: Any = None,
     scenes = [scene for *_, scene in loaded]
     for name, patterns, known in (("nets", nets, {n for s in scenes for n in _nets(s)}),
                                   ("parts", parts, {p.reference for s in scenes for p in s.parts})):
-        if unknown := [p for p in patterns or [] if not any(fnmatchcase(k, p) for k in known)]:
+        if unknown := [p for p in patterns or [] if not any(_matches(k, [p]) for k in known)]:
             return _refuse("invalid_spec", f"{name}: nothing on the board matches {unknown}")
 
     whole = _hull([p for s in scenes for p in ((s.box[0], s.box[1]), (s.box[2], s.box[3]))])  # type: ignore[index]
@@ -641,10 +660,10 @@ def render_board_placement(pcb_path: str, output_dir: str, *, sides: Any = None,
         marks = _marks(file, root, scene, power_nets)
         if parts is not None or nets is not None:
             # the marks follow the choice: a part, or a pad on a chosen net, is in it
-            def chosen_row(row: dict) -> bool:
+            def chosen_row(row: dict, scene: _Scene = scene) -> bool:
                 ref = row.get("capacitor") or row.get("passive")
-                of_part = parts is None or any(fnmatchcase(ref, p) for p in parts)
-                of_net = nets is None or any(fnmatchcase(pad.net, p) for pad in scene.pads if scene.parts[pad.part].reference == ref for p in nets)
+                of_part = parts is None or _matches(ref, parts)
+                of_net = nets is None or any(_matches(pad.net, nets) for pad in scene.pads if scene.parts[pad.part].reference == ref)
                 return of_part and of_net
 
             marks.capacitors = [r for r in marks.capacitors if chosen_row(r)]

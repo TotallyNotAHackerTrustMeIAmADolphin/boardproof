@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 import pytest
+from PIL import Image
 from kicad_tools.schema.pcb import PCB
 from mcp.client import Client
 
@@ -136,3 +137,45 @@ def test_the_tool_draws_a_pending_proposal_and_keeps_its_token(board: Path, tmp_
             assert placed["picture_call"]["arguments"]["pcb_path"] == str(board)
 
     asyncio.run(run())
+
+
+def test_a_footprint_that_cannot_be_read_further_is_named_and_the_others_keep_their_pads(board: Path, tmp_path: Path, monkeypatch) -> None:
+    real = placement_view.courtyard_area.side_area
+
+    def broken(node, *args, **kwargs):
+        if placement_view.rg.reference_of(node) == "U1":
+            raise placement_view.rg.RawGeometryError("no such courtyard")
+        return real(node, *args, **kwargs)
+
+    whole = _render(board, tmp_path)
+    monkeypatch.setattr(placement_view.courtyard_area, "side_area", broken)
+    result = _render(board, tmp_path)
+    assert result["status"] == "incomplete" and result["ok"] is False and result["images"]
+    assert "U1 F.CrtYd" in {row["item"] for row in result["not_read"]}
+    assert result["numbers"] == whole["numbers"]
+
+
+def test_a_check_that_fails_is_not_judged_never_nothing_far(board: Path, tmp_path: Path, monkeypatch) -> None:
+    def fail(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(placement_view.decoupling_check, "check_decoupling_placement", fail)
+    result = _render(board, tmp_path)
+    assert result["status"] == "incomplete" and "boom" in result["not_judged"]["check_decoupling_placement"][0]
+
+
+def test_an_overlap_is_listed_and_marked(tmp_path: Path) -> None:
+    board = _board(tmp_path / "o.kicad_pcb", {**PARTS, "R2": (30.0, 12.5)}, NETS)
+    result = _render(board, tmp_path / "out")
+    assert [pair["between"] for pair in result["attention"]["overlapping_courtyards"]] == [["R1", "R2"]]
+    with Image.open(result["images"][0]["png"]) as picture:
+        image = picture.convert("RGB")
+    left, top, scale = *result["images"][0]["region_origin_px"], result["images"][0]["px_per_mm"]
+    x0, y0 = result["images"][0]["region_mm"][:2]
+    red, green, blue = image.getpixel((round(left + (28.7 - x0) * scale), round(top + (12.25 - y0) * scale)))
+    assert red > 200 and green < 190 and blue < 190
+
+
+def test_a_net_name_with_brackets_picks_itself(tmp_path: Path) -> None:
+    board = _board(tmp_path / "n.kicad_pcb", PARTS, {"D[0]": NETS["A"], "B": NETS["B"]})
+    assert _render(board, tmp_path / "out", nets=["D[0]"])["numbers"]["lines"] == 1
