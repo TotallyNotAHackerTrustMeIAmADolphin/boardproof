@@ -184,7 +184,9 @@ ORDER_GROUPS = ((ORDER_NUMBER, (*LCSC_ALIASES, "Supplier Part")), (MAKER_NUMBER,
 _LCSC_NUMBER = re.compile(r"C[0-9]+")
 
 
-VARIABLE_NOTE = "a text variable is not accepted in these fields, as what it stands for is not proven: write the literal value"
+# Every form in which KiCad reads other than what is written has a brace: ${..}, @{..}, escapes such as {slash}. No list of forms is kept.
+VARIABLE_NOTE = ("a brace is not accepted in these fields, as KiCad may read something else there (a text variable, an expression, "
+                 "an escape): write the literal value")
 
 
 def compare_value(value: Any) -> str:
@@ -216,7 +218,7 @@ def disagreements(units: list[dict[str, str]]) -> list[dict[str, Any]]:
         variables: dict[str, dict[str, None]] = {}
         for props in units:
             for name, value in props.items():
-                if name.casefold() in held_in and "${" in value:
+                if name.casefold() in held_in and "{" in value:
                     variables.setdefault(name, {})[value] = None
         if variables:
             found.append({"group": group, "fields": {name: " | ".join(values) for name, values in variables.items()},
@@ -253,7 +255,8 @@ def _settle(row: dict[str, Any], written: dict[str, str]) -> str:
         change = {n: new for n, v in fields.items() if compare_value(v) != compare_value(new)}
         why = "if the value just written is the right one; else set every field to the right one"
     else:
-        change = dict.fromkeys(fields, f"<the right {row['group']}>")
+        what = "literal value" if row.get("variable_not_resolved") else f"right {row['group']}"
+        change = dict.fromkeys(fields, f"<the {what}>")
         why = "with the number of the part you mean in every field (or remove the stale field with remove)"
     items = json.dumps([{**selector(row["reference"]), "set": change}])
     return f"set_properties(items={items}) on the sheet that holds {row['reference']}, {why}"
@@ -268,7 +271,7 @@ def order_notice(parts: dict[str, list[dict[str, str]]], written: dict[str, dict
         row["settle"] = _settle(row, (written or {}).get(row["reference"], {}))
     said = "; ".join(f"{r['reference']} ({r['group']}): " + ", ".join(f"{n}={v}" for n, v in r["fields"].items()) for r in rows[:10])
     more = f"; and {len(rows) - 10} more" if len(rows) > 10 else ""
-    return {"order_field_warning": f"fields of one part name different parts or hold a text variable: {said}{more}",
+    return {"order_field_warning": f"fields of one part name different parts or hold a brace: {said}{more}",
             "order_field_disagreements": rows}
 
 

@@ -1098,7 +1098,7 @@ def build(mcp: MCPServer) -> list[str]:
         `incomplete_reasons`. `excluded_count` counts the findings the user excluded, listed and marked excluded.
 
         parts_with_disagreeing_order_numbers counts the parts of the project whose order-number or maker-number fields
-        differ (order_field_disagreements lists them).
+        differ or hold a brace (order_field_disagreements lists them).
 
         readability: a warning beside the ERC result, never part of it, on whether a person can read this sheet and those below
         it: verdict (findings, no_findings, incomplete), counts per finding and the worst places, from check_schematic_readability

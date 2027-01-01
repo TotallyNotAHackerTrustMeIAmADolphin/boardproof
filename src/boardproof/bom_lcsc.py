@@ -573,10 +573,12 @@ def _unresolved_line(line: dict[str, Any]) -> dict[str, Any]:
 def _line_gaps(line: dict[str, Any], include_stock: bool, index_reason: str | None) -> list[str]:
     """Why a line that exists does not count as checked."""
     status, why = line["lcsc_status"], []
+    if line["reference"].endswith("?"):
+        why.append("not annotated: which symbols are one part is not known, so the order fields were not compared")
     if status == "unresolved":
         why.append("the units disagree: no LCSC number or footprint is used")
     elif status == "conflict":
-        why.append("the LCSC fields of the part disagree or hold a text variable: no number is used")
+        why.append("the LCSC fields of the part disagree or hold a brace: no number is used")
     elif status != "ok" and line["unread_lcsc_values"]:
         why.append("an LCSC field holds a value that is not one C<digits> number: nothing was looked up")
     elif status == "ok" and index_reason:
@@ -672,11 +674,9 @@ def check_bom(
                         continue
                     row = {**head, "value": props.get("Value", ""), "props": props}
                     fields = {"unit": sym.unit, "uuid": sym.uuid, "LCSC": _lcsc_state(props)[0], "Footprint": props.get("Footprint")}
-                    # an unannotated symbol is no unit of another: it gets its own line (issue 930)
-                    key = f"{ref} {sym.uuid}" if ref.endswith("?") else ref
                     row["in_bom"] = not any(sheet_tree._atom(n, 0) == "no" for n in sym.node.find_children("in_bom"))
-                    if key in by_ref:  # another unit of a multi-unit part: one line, the units' fields compared
-                        first = by_ref[key]
+                    if ref in by_ref:  # another unit of a multi-unit part: one line, the units' fields compared
+                        first = by_ref[ref]
                         first["units"].append(sym.unit)
                         first["unit_fields"].append(fields)
                         first["unit_props"].append(props)
@@ -684,7 +684,7 @@ def check_bom(
                         row["units"] = [sym.unit]
                         row["unit_fields"] = [fields]
                         row["unit_props"] = [props]
-                        by_ref[key] = row
+                        by_ref[ref] = row
 
         for line in by_ref.values():  # an empty field counts as different from a filled one
             if len({tuple(f[n] or "" for n in ("LCSC", "Footprint")) for f in line["unit_fields"]}) > 1:
@@ -725,7 +725,9 @@ def check_bom(
                     unresolved["findings"] += _board_alias_findings(board_props.get(line["reference"], []), known, None)
                 out_lines.append(unresolved)
                 continue
-            number, state, fields_read = _lcsc_state(props, unit_props)
+            # issue 930: which unannotated symbols are one part is not known, so nothing is compared across them (_line_gaps)
+            unannotated = line["reference"].endswith("?")
+            number, state, fields_read = _lcsc_state(props, [props] if unannotated else unit_props)
             findings: list[dict[str, str]] = []
             sch_fp = props.get("Footprint", "")
             copies = board.get(line["reference"]) if board is not None else None
@@ -746,15 +748,16 @@ def check_bom(
             # a part kept out of the BOM is not refused for a variable
             held = "error" if line.get("in_bom", True) else "warning"
             findings += [{"severity": held if row.get("variable_not_resolved") else "warning" if state == "ok" else "error",
-                          "code": "mpn_conflict", "message": "the manufacturer part number fields "
-                          + ("hold a text variable" if row.get("variable_not_resolved") else "name different parts")
+                          "code": "mpn_variable" if row.get("variable_not_resolved") else "mpn_conflict",
+                          "message": "the manufacturer part number fields "
+                          + ("hold a brace" if row.get("variable_not_resolved") else "name different parts")
                           + f": {[f'{n}={v}' for n, v in row['fields'].items()]}"
                           + (f"; {field_check.VARIABLE_NOTE}" if row.get("variable_not_resolved") else "")}
-                         for row in field_check.disagreements(unit_props) if row["group"] == field_check.MAKER_NUMBER]
+                         for row in field_check.disagreements([] if unannotated else unit_props) if row["group"] == field_check.MAKER_NUMBER]
             if state == "conflict":
-                variable = "${" in str(fields_read)
+                variable = any("{" in f for f in fields_read or [])
                 findings.append({"severity": "error" if line.get("in_bom", True) or not variable else "warning", "code": "lcsc_conflict",
-                                 "message": f"a text variable in the order number fields: {fields_read}; no number is used; {field_check.VARIABLE_NOTE}"
+                                 "message": f"a brace in the order number fields: {fields_read}; no number is used; {field_check.VARIABLE_NOTE}"
                                  if variable else f"two different LCSC numbers or values: {fields_read}; none is used until the fields agree"})
             elif state != "ok":
                 msg = {"missing": "the symbol has no LCSC number", "blank": "the LCSC property is blank",

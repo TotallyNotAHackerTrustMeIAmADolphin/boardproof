@@ -83,8 +83,8 @@ def export_manufacturing_package(
     BOM: order_field_disagreements names reference, fields and values, go_on the
     calls. Differing maker numbers beside one C<digits> order number are only
     maker_number_warnings, for manufacturer jlcpcb.
-    A text variable in an order-number, maker-number, Supplier or Supplier Part
-    field of a BOM part gets no BOM either: such a BOM was written before.
+    A brace (a text variable or expression) in an order-number, maker-number, Supplier
+    or Supplier Part field of a BOM part gets no BOM either: one was written before.
     `lcsc_overrides` maps reference designator -> LCSC part number (from this
     project's own sourcing pipeline); it applies before the BOM is grouped.
     `rotation_corrections` maps LCSC number, MPN or footprint-name pattern ->
@@ -503,7 +503,7 @@ def _bom_from_root(
             **({"parts_not_compared": sorted(not_compared)} if not_compared else {}), "go_on": go_on,
         }, error=Said(
             "BOM not produced: " + "; ".join(filter(None, [
-                stop and f"fields of one part name different parts or hold a text variable: {said}", unread])) + f". To go on: {go_on}",
+                stop and f"fields of one part name different parts or hold a brace: {said}", unread])) + f". To go on: {go_on}",
             owner=f"no parts list: the order fields of {', '.join(concerned)} do not name one part"))
     # Issue 799: every BOM number that the schematic does not hold, also one that fills an empty field.
     from_override = [{"reference": i.reference, "override": i.lcsc, "schematic": in_schematic[i.reference]}
@@ -543,7 +543,7 @@ def _disagreeing(tree: Any, listed: list[Any], overrides: dict[str, str], by_lcs
                  ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, str]]:
     """Issue 930: ``(stop, warn, not_compared)`` for the BOM's parts (``listed``). The raw texts of every unit on the sheets
     are compared, nothing else. ``warn``: maker numbers that differ where the assembler orders by the order number
-    (``by_lcsc``) and the part has a C<digits> one. ``not_compared``: reference -> why. A text variable in one of these
+    (``by_lcsc``) and the part has a C<digits> one. ``not_compared``: reference -> why. A brace in one of these
     fields is a stop. An override settles the order number of its part."""
     parts: dict[str, list[dict[str, str]]] = {i.reference: [] for i in listed}
     project = whole_sheets.read_project(tree)
@@ -568,7 +568,8 @@ def _disagreeing(tree: Any, listed: list[Any], overrides: dict[str, str], by_lcs
 
 def _go_on(stop: list[dict[str, Any]], by_lcsc: bool) -> str:
     """The calls that end a refused BOM, with the references filled in."""
-    items = [{**field_check.selector(r["reference"]), "set": dict.fromkeys(r["fields"], f"<the right {r['group']}>")} for r in stop]
+    items = [{**field_check.selector(r["reference"]), "set": dict.fromkeys(
+        r["fields"], "<the literal value>" if r.get("variable_not_resolved") else f"<the right {r['group']}>")} for r in stop]
     call = f"set_properties(items={json.dumps(items)}) on the sheet that holds each part, then export again"
     # an override gives the part its order number, so it ends every row here only where the assembler orders by it
     if by_lcsc and not any(r.get("variable_not_resolved") and r["group"] == field_check.MAKER_NUMBER for r in stop):

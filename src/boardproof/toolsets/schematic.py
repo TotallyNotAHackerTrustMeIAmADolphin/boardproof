@@ -6055,7 +6055,7 @@ def build(mcp: MCPServer) -> list[str]:
         to one sheet file (a base name shared by two files) is listed under connectivity_unattributed and an
         ERC sheet that matches no sheet file under erc_unmapped, both counted in totals; a sheet use that the
         ERC report lacks is marked reported false (erc_unreported_paths). parts_with_disagreeing_order_numbers counts the parts whose order-number or maker-number
-        fields differ (order_field_disagreements lists them; null with order_field_check_incomplete: not all were read).
+        fields differ or hold a brace (order_field_disagreements lists them; null with order_field_check_incomplete: not all were read).
         no_findings is true only when
         covered is true, both checks ran (checks omitted) and nothing was found; covered true means every sheet loaded and every requested check ran, and an ERC run that failed never gives no_findings.
 

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from boardproof import assembly_variants, bom_lcsc, field_check, write_layer
+from boardproof import assembly_variants, bom_lcsc, field_check, pre_order_check, write_layer
 from boardproof.toolsets import manufacturing
 from boardproof.toolsets import project as project_toolset
 from tests import rename_fixture
@@ -173,6 +173,7 @@ def _write_fields(sch: Path, reference: str, fields: dict, in_bom: str | None = 
     ({"LCSC": "${PARTNO}", "PARTNO": "C25905"}, field_check.ORDER_NUMBER),
     ({"LCSC": "C25905", "Supplier Part": "${PARTNO}", "PARTNO": "C11702"}, field_check.ORDER_NUMBER),
     ({"LCSC": "C25905", "Supplier": "${WHO}"}, field_check.ORDER_NUMBER),
+    ({"LCSC": "C25905", "Supplier Part": "C@{11000+702}"}, field_check.ORDER_NUMBER),
 ])
 def test_a_text_variable_in_these_fields_gets_no_bom(tmp_path, fields, group) -> None:
     copy_fixture(GOLDEN, tmp_path / "p", ignore=shutil.ignore_patterns("manufacturing"))
@@ -196,16 +197,20 @@ def test_a_part_kept_out_of_the_bom_is_not_refused_for_a_variable(tmp_path) -> N
     result = manufacturing.export_manufacturing_package(sch.with_suffix(".kicad_pcb"), tmp_path / "out")
     assert result["bom"] and "order_field_disagreements" not in result, result
     line = next(ln for ln in bom_lcsc.check_bom(str(sch))["lines"] if ln["reference"] == "R1")
-    assert [f["severity"] for f in line["findings"] if f["code"] == "mpn_conflict"] == ["warning"], line
+    assert [f["severity"] for f in line["findings"] if f["code"] == "mpn_variable"] == ["warning"], line
+    pre = pre_order_check._bom_fields(sch.with_suffix(".kicad_pcb"), sch, result, False)
+    assert not any("different manufacturer" in str(r) for r in pre["reasons"]), pre
 
 
-def test_the_bom_check_gives_each_unannotated_symbol_its_own_line(tmp_path, tools) -> None:
+def test_the_bom_check_compares_no_fields_of_unannotated_symbols_and_keeps_their_values(tmp_path, tools) -> None:
     sch = Path(project_toolset._project_create(str(tmp_path / "p"), "demo")["schematic_path"])
     assert tools["add_symbols"](str(sch), [
-        {"lib_id": "Device:R", "x": x, "y": 50.8, "ref": "R?", "properties": {"LCSC": "C1", "MPN": n}}
-        for n, x in (("AAA", 50.8), ("BBB", 101.6))])["status"] == "ok"
-    lines = bom_lcsc.check_bom(str(sch))["lines"]
-    assert len(lines) == 2 and not [f for ln in lines for f in ln["findings"] if f["code"] == "mpn_conflict"], lines
+        {"lib_id": "Device:R", "x": x, "y": 50.8, "ref": "R?", "value": value, "properties": {"LCSC": "C1", "MPN": n}}
+        for value, n, x in (("100nF", "AAA", 50.8), ("10uF", "BBB", 101.6))])["status"] == "ok"
+    result = bom_lcsc.check_bom(str(sch))
+    codes = {f["code"] for ln in result["lines"] for f in ln["findings"]}
+    assert "lcsc_on_different_values" in codes and "mpn_conflict" not in codes, result
+    assert result["status"] == "incomplete" and "not annotated" in result["reason"], result
 
 
 def test_a_part_with_no_symbol_on_the_sheets_is_refused_by_name(tmp_path, tools, monkeypatch) -> None:
