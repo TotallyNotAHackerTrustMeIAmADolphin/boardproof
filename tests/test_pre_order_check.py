@@ -139,8 +139,10 @@ async def test_a_real_run_through_the_server_bundles_every_item_and_only_reads_t
         "fab_limits": "no_findings",
         "revision_marking": "no_findings",
         "order_files": "no_findings", "order_files_match": "no_findings",
-    }, json.dumps({k: v["reasons"] for k, v in items.items()}, indent=1)
-    assert result["status"] == "warnings"
+        "polarity": "incomplete",  # the pads of D1 have no pin name
+    }, json.dumps({k: v.get("reasons") for k, v in items.items()}, indent=1)
+    assert result["status"] == "incomplete"
+    assert any("D1" in point for point in result["not_known"])
     assert items["bom_fields"]["parts_without_part_number"] == ["D1", "J1", "R1"]
     assert items["order_files_match"]["same_count"] >= 12
     with zipfile.ZipFile(tmp_path / "order" / "gerbers" / "gerbers.zip") as archive:
@@ -203,6 +205,7 @@ def test_an_item_that_raises_is_incomplete_and_so_is_the_answer(tmp_path, monkey
         "silkscreen_minimums": (silk_minimums, "below_minimums"), "decoupling_distance": (decoupling_check, "check_decoupling_placement"),
         "copper_to_edge": (copper_edge, "find_copper_outside_edge"), "fab_limits": (poc.fab_measure, "measure"), "revision_marking": (poc.title_block, "read_fields"),
         "order_files": (mf, "export_manufacturing_package"), "order_files_match": (poc, "compare_order_files"),
+        "polarity": (poc.polarity_check, "check"),
     }[item]
     monkeypatch.setattr(owner, name, boom)
     result = _run(_project(tmp_path), tmp_path / "order", order_files_dir=str(FIXTURES / "golden_attiny1616_board" / "manufacturing"))
@@ -839,6 +842,7 @@ def test_a_partial_export_alone_keeps_the_answer_from_passing(tmp_path, monkeypa
     clear = {"state": "no_findings", "reasons": []}
     for check in ("_schematic_check", "_vias_in_pads", "_bom_fields", "_silkscreen", "_decoupling", "_copper_to_edge", "_revision", "_order_files_match"):
         monkeypatch.setattr(poc, check, lambda *_a, **_k: {**clear, "reasons": []})
+    monkeypatch.setattr(poc.polarity_check, "item", lambda *_a, **_k: {"parts": []})
     result = _run(pcb, tmp_path / "order")
     assert result["status"] == "incomplete"
     assert {name for name, state in result["states"].items() if state != "no_findings"} == {"order_files"}
