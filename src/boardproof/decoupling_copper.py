@@ -390,7 +390,10 @@ def _named(names: Any) -> str:
 
 def _summary(out: dict, key_name: str, detail: bool) -> str:
     check, hits, lost = out["copper_check"], out["copper_hits"], out["lost_connections"]
-    where = lambda name: f" ({name})" if detail else ""  # noqa: E731 - the short answer has no such list
+
+    def where(name: str) -> str:
+        return f" ({name})" if detail else ""  # the short answer has no such list
+
     text = []
     if hits:
         counts = out["copper_counts"]
