@@ -268,6 +268,12 @@ def test_a_track_kept_whole_and_then_removed_is_not_listed_as_kept(tmp_path):
     assert _removal(tmp_path, *copper) == ({_uuid(1), _uuid(3), _uuid(4)}, {}, {})
 
 
+def test_a_track_kept_whole_and_then_cut_is_not_listed_as_kept(tmp_path):
+    copper = [_seg(1, PAD1, (13, 14)), _seg(3, (16, 14.08), (16, 12)), _seg(4, (16, 12), PAD1), _seg(5, (14, 14), (14, 8))]
+    gone, cut, kept = _removal(tmp_path, *copper)
+    assert (gone, set(cut), kept) == ({_uuid(3), _uuid(4)}, {_uuid(1)}, {})
+
+
 @needs_kicad
 def test_a_cut_track_loses_no_connection_in_the_answer(tools, tmp_path):
     pcb = _build(tmp_path / "p" / "b.kicad_pcb", _seg(1, PAD1, (13, 14)), _seg(3, (15, 14), (15, 8)))
