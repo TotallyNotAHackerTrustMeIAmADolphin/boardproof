@@ -4004,6 +4004,14 @@ use = "fixture"
 note = "Issue 489: a test-local .kicad_dru under tmp_path (the tolerated exception of P2) to test unreadable custom rules refusal. The write layer has no .kicad_dru kind."
 
 [[test_kicad_write]]
+file = "test_part_move_933.py"
+function = "test_what_cannot_be_proven_gives_no_token"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "Issue 933: a test-local .kicad_dru under tmp_path (the tolerated exception of P2) with a rule of severity ignore, which the proposal refuses. The write layer has no .kicad_dru kind."
+
+[[test_kicad_write]]
 file = "test_library_toolset.py"
 function = "test_register_with_a_real_mode_on_the_table_posix"
 kind = "write_bytes"
