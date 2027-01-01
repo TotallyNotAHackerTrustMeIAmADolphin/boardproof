@@ -68,10 +68,6 @@ def _spec(**over):
     return spec
 
 
-def _tree(path: Path) -> list[str]:
-    return [p.name for p in sorted(path.parent.iterdir())]
-
-
 def _text(path: Path) -> str:
     return path.read_bytes().decode("utf-8")
 

@@ -21,8 +21,6 @@ from boardproof.toolsets import placement as placement_toolset
 from tests.test_placement_rounded_outline import BOX, _golden, _line, _replace_outline
 
 X0, Y0, X1, Y1 = BOX
-CIRCLE = ('(gr_circle (center 150 105) (end 170 105) (stroke (width 0.1) (type default)) (fill none) (layer "Edge.Cuts") '
-          '(uuid "33333333-3333-3333-3333-333333333333"))')
 SLOT_CIRCLE = ('(gr_circle (center 150 105) (end 152 105) (stroke (width 0.1) (type default)) (fill none) (layer "Edge.Cuts") '
                '(uuid "44444444-4444-4444-4444-444444444444"))')
 CURVE = ('(gr_curve (pts (xy 123.5 85) (xy 150 80) (xy 160 90) (xy 173.5 85)) (stroke (width 0.1) (type default)) '

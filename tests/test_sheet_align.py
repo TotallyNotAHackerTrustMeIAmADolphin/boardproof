@@ -71,10 +71,6 @@ def _at(sch: Path, ref: str) -> tuple[float, float]:
     return sheet_editing._at(_symbol(sch, ref))[:2]
 
 
-def _bytes(sch: Path) -> dict:
-    return {p.name: p.read_bytes() for p in sch.parent.iterdir() if p.is_file()}
-
-
 # --------------------------------------------------------------------------- bounding boxes
 
 
@@ -245,11 +241,6 @@ def test_an_arc_extreme_that_is_none_of_its_three_points_is_in_the_box(tmp_path,
     box = sheet_align.symbol_box(root, node)
     assert box[2] == pytest.approx(50.8 + 5.0, abs=1e-3)
     assert box[1] == pytest.approx(50.8 - 4.330127, abs=1e-3) and box[3] == pytest.approx(50.8 + 4.330127, abs=1e-3)
-
-
-# --------------------------------------------------------------------------- delta review of issue 90: F-a argument types
-
-_JUNK = [[], ["top"], [1], {}, {"a": 1}, None, True, False, 0, 5, 1.5, "", "zzz"]
 
 
 # --------------------------------------------------------------------------- delta review of issue 90: F-b pin lines and bezier curves

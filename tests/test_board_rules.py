@@ -32,7 +32,6 @@ GOLDEN_NAME = "golden_attiny1616_board.kicad_pcb"
 # Two parallel 0.25 mm tracks in free space of the golden board (outline 123.5..173.5 x 85..125),
 # on nets 2 (Net-(D1-K)) and 3 (Net-(J2-Pin_2)): centre distance 0.50 -> copper gap 0.25 mm.
 _TRACKS = [((130.0, 88.0), (140.0, 88.0), 2), ((130.0, 88.5), (140.0, 88.5), 3)]
-_GAP_MM = 0.25
 
 _EMPTY = {"violations": [], "unconnected_items": [], "schematic_parity": [], "ignored_checks": []}
 

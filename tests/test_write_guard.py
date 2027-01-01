@@ -449,21 +449,6 @@ def _calls(node: ast.AST) -> set[str]:
     return out
 
 
-def _own_calls(fn: ast.AST) -> set[str]:
-    """Calls in ``fn`` itself, not in the functions nested inside it (those are judged on their own)."""
-    out: set[str] = set()
-    stack = list(ast.iter_child_nodes(fn))
-    while stack:
-        n = stack.pop()
-        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-            continue
-        if isinstance(n, ast.Call):
-            f = n.func
-            out.add(f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", ""))
-        stack.extend(ast.iter_child_nodes(n))
-    return out
-
-
 def _function(tree: ast.Module, qualname: str) -> ast.FunctionDef:
     parts = qualname.split(".")
     scope: ast.AST = tree
@@ -652,5 +637,3 @@ def test_a_new_raw_writer_of_a_kicad_file_outside_the_layer_turns_this_red():
         "project folder, call write_layer.check_writable(<paths>) before the write and list them in "
         "OUTSIDE_WRITERS; otherwise list them in NON_KICAD_RAW with a reason:\n  " + "\n  ".join(unknown)
     )
-
-

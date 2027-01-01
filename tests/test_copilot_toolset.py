@@ -417,11 +417,6 @@ class TestLiveCopilotMutation:
 
     GOLDEN_PCB = FIXTURES / "golden_attiny1616_board" / "golden_attiny1616_board.kicad_pcb"
 
-    def _live_mcp(self) -> MCPServer:
-        server = MCPServer("test-live")
-        copilot_toolset.build(server)
-        return server
-
     @pytest.fixture(autouse=True)
     def _real_socket(self, monkeypatch: pytest.MonkeyPatch):
         # Live tests must NOT inherit the unreachable-socket override from
