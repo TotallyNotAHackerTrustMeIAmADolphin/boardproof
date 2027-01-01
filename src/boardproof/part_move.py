@@ -457,12 +457,10 @@ def _not_clean(drc: dict, copper: dict) -> list[str]:
 def _unjudged(src: Path) -> list[str]:
     """Why an answer is not clean although no finding says so: a silk or text check that the DRC runs leave out
     (``guided_route._exempt``: new copper cannot change it, a moved part can) and that the project or a custom rule sets to
-    error."""
+    error. A project that cannot be read raises here, as in the DRC runs."""
     left_out = set(guided_route._exempt(src)) - set(guided_route._UNCHANGED_BY_COPPER)
     project = src.with_suffix(".kicad_pro")
-    data, why = rule_files.load_applied(project) if project.is_file() else ({}, None)
-    if data is None:
-        return [f"the project's severities cannot be read ({why}), so the silk and text checks are not judged"]
+    data = rule_files.load_applied(project)[0] if project.is_file() else {}
     severities = data.get("board", {}).get("design_settings", {}).get("rule_severities", {})
     raised = sorted(k for k in left_out if severities.get(k) == "error")
     raised += sorted(f"{c.kind} of custom rule {r.name!r}" for r in changed_copper.PairClearances(src, []).rules

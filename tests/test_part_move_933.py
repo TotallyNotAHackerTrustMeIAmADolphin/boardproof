@@ -407,10 +407,8 @@ def test_a_silk_or_text_check_raised_to_error_is_not_read_as_clean(tools, tmp_pa
     assert done["status"] == ("applied" if severity == "warning" else "incomplete"), done
 
 
-def test_a_text_rule_of_severity_error_and_an_unread_project_are_not_clean(tmp_path, monkeypatch):
+def test_a_text_rule_of_severity_error_is_not_clean(tmp_path):
     pcb = _build(tmp_path / "a.kicad_pcb")
     assert part_move._unjudged(pcb) == []
     pcb.with_suffix(".kicad_dru").write_text('(version 1)\n(rule "t" (severity error) (constraint text_height (min 1mm)))\n', encoding="utf-8")
     assert "text_height of custom rule 't'" in part_move._unjudged(pcb)[0]
-    monkeypatch.setattr(part_move.rule_files, "load_applied", lambda _p: (None, "why"))
-    assert "cannot be read" in part_move._unjudged(pcb)[0]
