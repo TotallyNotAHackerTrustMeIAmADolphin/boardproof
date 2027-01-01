@@ -40,6 +40,7 @@ from boardproof import (
     net_propagation,
     ratsnest,
     raw_geometry,
+    rule_files,
     spec_check,
     track_edit as te,
     via_edit,
@@ -453,6 +454,22 @@ def _not_clean(drc: dict, copper: dict) -> list[str]:
     return why
 
 
+def _unjudged(src: Path) -> list[str]:
+    """Why an answer is not clean although no finding says so: a silk or text check that the DRC runs leave out
+    (``guided_route._exempt``: new copper cannot change it, a moved part can) and that the project or a custom rule sets to
+    error."""
+    left_out = set(guided_route._exempt(src)) - set(guided_route._UNCHANGED_BY_COPPER)
+    project = src.with_suffix(".kicad_pro")
+    data, why = rule_files.load_applied(project) if project.is_file() else ({}, None)
+    if data is None:
+        return [f"the project's severities cannot be read ({why}), so the silk and text checks are not judged"]
+    severities = data.get("board", {}).get("design_settings", {}).get("rule_severities", {})
+    raised = sorted(k for k in left_out if severities.get(k) == "error")
+    raised += sorted(f"{c.kind} of custom rule {r.name!r}" for r in changed_copper.PairClearances(src, []).rules
+                     if r.severity == "error" for c in r.constraints if c.kind in ("text_height", "text_thickness"))
+    return [f"set to error and not judged for a move: {', '.join(raised)}; only a verify_board PASS says that a board is done"] if raised else []
+
+
 def _marks(copper: _Copper, before: Any, after: Any, moved: set[str]) -> tuple[list[list], list[list]]:
     """The old pads of the moved parts as rectangles (page mm), and the corners the picture has to hold."""
     rings, corners = [], []
@@ -567,14 +584,15 @@ def _plan_on_copy(src: Path, tmp: Path, out_dir: Path, before: Any, moves: list[
         answer["picture"] = picture(src, final, new_tracks, tuple(origin), picture_dir, marked=marked, corners=corners)
     except Exception as exc:  # noqa: BLE001 - no picture is said, never passed over
         answer["picture_problem"] = f"it could not be drawn: {type(exc).__name__}: {exc}"
+    unjudged = _unjudged(src)
     try:
         token = _PENDING.issue(src, {
-            "out_dir": str(out_dir), "tree": final, "measured": measured_before,
+            "out_dir": str(out_dir), "tree": final, "measured": measured_before, "unjudged": unjudged,
             "planned": write_layer.serialise(zone_refill.without_fill(write_layer.load(work)), compact=True),
         })
     except checkpoint.Refused as exc:
         return {"status": "incomplete", "revision_token": None, "reason": str(exc)}
-    why = _not_clean(judged, copper)
+    why = _not_clean(judged, copper) + unjudged
     if "picture_problem" in answer:
         why.append("no picture")
     status = {"status": decoupling_copper.INCOMPLETE, "reason": "; ".join(why)} if why else {"status": "proposed"}
@@ -652,7 +670,7 @@ def confirm_part_move(pcb_path: str | Path, revision_token: str, *, fill: Any = 
     _PENDING.spend(revision_token)
     built["output_pcb"] = str(out_dir / src.name)
     built["note"] = _NOTE
-    why = _not_clean(built["drc"], {})
+    why = _not_clean(built["drc"], {}) + entry["unjudged"]
     if built.get("net_differences"):
         why.append("KiCad gives copper another net than the file, as on the source board (net_differences)")
     if why:

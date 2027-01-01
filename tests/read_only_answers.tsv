@@ -92,7 +92,7 @@ propose_library_removal	proposed or nothing to do	nothing: kept, not_read, left_
 propose_move_region	proposed or nothing to do	nothing: one sheet; unmatched selections are refused	code
 propose_orphan_footprint_removal	proposed or nothing to do	nothing: kept with reasons	code
 propose_pad_stitching_vias	proposed or nothing to do	nothing: checks_off names a switched-off error check (ignore or warning) and an ignored via_dangling	code
-propose_part_move	proposed	a new warning of a check that is no copper check stays proposed (drc.new_warnings); not judged at all: footprint library, silk-to-edge, text size and text mirroring findings, silk overlap without a silk clearance, and schematic parity	code
+propose_part_move	proposed	a new warning of a check that is no copper check stays proposed (drc.new_warnings); not judged at all: footprint library, silk-to-edge, text size and text mirroring findings, silk overlap without a silk clearance (incomplete where one of these silk or text checks is set to error), and schematic parity	code
 propose_passive_placement	proposed or nothing_to_do	nothing: checks_off names every check the project ignores	code
 propose_placement_optimization	proposed or nothing to do	nothing: locked_skipped, test points left, refuses doubled references	code
 propose_pour_step	proposed: the DRC before and after shows nothing new	nothing: checks_off names every check the project ignores	code

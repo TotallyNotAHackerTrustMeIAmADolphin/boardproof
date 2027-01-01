@@ -392,3 +392,16 @@ def test_the_answer_says_where_each_part_was_and_is(tmp_path):
     [row] = part_move._poses(before, after, ["U1"], list(ORIGIN))
     assert row == {"reference": "U1", "from": {"at": [20.0, 15.0], "rotation": 0.0, "layer": "F.Cu"},
                    "to": {"at": [20.0, 15.0], "rotation": 180.0, "layer": "F.Cu"}}
+
+
+@needs_kicad
+@pytest.mark.parametrize("severity, status", [("error", "incomplete"), ("warning", "proposed")])
+def test_a_silk_or_text_check_raised_to_error_is_not_read_as_clean(tools, tmp_path, severity, status):
+    pcb = _build(tmp_path / "p" / "b.kicad_pcb", *OLD)
+    project = json.loads(PROJECT.read_text(encoding="utf-8"))
+    project["board"]["design_settings"].setdefault("rule_severities", {})["silk_edge_clearance"] = severity
+    write_layer.save_project(project, pcb.with_suffix(".kicad_pro"))
+    proposal = tools["propose_part_move"](str(pcb), TURN, REDRAWN, output_dir=str(tmp_path / "out"))
+    assert proposal["status"] == status and ("silk_edge_clearance" in proposal.get("reason", "")) == (severity == "error"), proposal
+    done = part_move.confirm_part_move(pcb, proposal["revision_token"])
+    assert done["status"] == ("applied" if severity == "warning" else "incomplete"), done

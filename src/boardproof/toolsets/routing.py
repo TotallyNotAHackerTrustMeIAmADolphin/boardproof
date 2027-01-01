@@ -3285,7 +3285,8 @@ def build(mcp: MCPServer) -> list[str]:
             "copper), new_warnings, opened, open_links per net before and after), nets (length_mm, vias, crossings before and after) and picture with the old "
             "places marked. status proposed, or incomplete with the reason (the token still applies exactly what is listed); "
             "refused; and incomplete without a token where the move cannot be planned or proven. Nothing searches a position "
-            "or re-routes."
+            "or re-routes. Silk and text findings that new copper cannot change are not judged; where the project sets one to error "
+            "the status is incomplete."
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
