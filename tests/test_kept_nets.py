@@ -173,6 +173,7 @@ SAVES = {
     ("routers/pcbnew_specctra.py", "cmd_import"): "carried: import_ses_with_kicad",
     ("pour_step.py", "_refilled_copy"): "thrown away",
     ("pour_step.py", "store_refilled_fill"): "carried: the zone fill only",
+    ("part_move.py", "confirm_part_move"): "carried: the zone fill only",
     ("zone_refill.py", "confirm_zone_refill"): "carried: the zone fill only",
     ("zone_refill.py", "_check_reading"): "thrown away",
     ("zone_outline_edit.py", "confirm_zone_outline_edits"): "carried: the zone fill only",
