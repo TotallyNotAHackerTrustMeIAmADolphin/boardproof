@@ -43,7 +43,7 @@ from pathlib import Path
 from typing import Any
 
 from boardproof import dru, raw_geometry, rule_files, write_layer
-from boardproof.drc_compare import _as_one
+from boardproof.raw_geometry import _as_one
 
 NOT_A_GATE = (
     "A quick pre-check of the changed items only, not a gate: the full DRC (pcb_run_drc) and verify_board still decide. "

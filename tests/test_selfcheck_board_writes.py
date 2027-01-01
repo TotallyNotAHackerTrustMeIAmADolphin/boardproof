@@ -10,7 +10,7 @@ import pytest
 
 from boardproof import board_outline, footprint_library_diff as fld, footprint_library_update as flu, input_prep
 from boardproof import isolation, orphan_footprints, pour_step, schematic_import as si, silk_minimums as sm
-from boardproof import testpoint_placement as tpp, write_layer
+from boardproof import kept_nets, testpoint_placement as tpp, write_layer
 from tests import test_board_outline as outline, test_footprint_library_update as lib, test_isolation as iso
 from tests import test_orphan_footprints as orphans, test_schematic_import as imports, test_silk_minimums as silk
 from tests._broken_write import UNREADABLE, assert_refused, unreadable_after
@@ -97,11 +97,41 @@ def test_an_import_that_cannot_be_read_back_is_refused(pcb, tmp_path, monkeypatc
 
 
 def test_a_placement_that_cannot_be_read_back_is_refused(tmp_path, monkeypatch):
-    """The reload is run by ``testpoint_placement._checked``: without its refusal the confirm raises the plain error."""
+    """KiCad saves this board in the write, so the net check of ``checkpoint`` (issue 919) is the first to load it."""
     src, found, before = _ready(tmp_path)
     unreadable_after(monkeypatch, tpp)
     done = tpp.confirm_testpoint_placement(src, found["revision_token"])
     assert_refused(done, src, before, tmp_path / "out", reason=f"the reload could not run on the written copy: {UNREADABLE}")
+
+
+def test_a_placement_that_stops_being_readable_in_the_verify_is_refused(tmp_path, monkeypatch):
+    """The reload is run by ``testpoint_placement._checked``: without its refusal the confirm raises the plain error."""
+    src, found, before = _ready(tmp_path)
+    real_verify, real_load = tpp._verify, write_layer.load
+
+    def verify(tmp: Path, state: dict) -> dict:
+        def load(path, *args, **kwargs):
+            if Path(path) == state["pcb"]:
+                raise ValueError(UNREADABLE)
+            return real_load(path, *args, **kwargs)
+
+        monkeypatch.setattr(write_layer, "load", load)
+        return real_verify(tmp, state)
+
+    monkeypatch.setattr(tpp, "_verify", verify)
+    done = tpp.confirm_testpoint_placement(src, found["revision_token"])
+    assert_refused(done, src, before, tmp_path / "out", reason=f"the reload could not run on the written copy: {UNREADABLE}")
+
+
+def test_an_unreadable_source_is_not_reported_as_an_unreadable_revision(tmp_path, monkeypatch):
+    def load(path, *args, **kwargs):
+        if Path(path).name == "source.kicad_pcb":
+            raise ValueError(UNREADABLE)
+
+    monkeypatch.setattr(write_layer, "load", load)
+    with pytest.raises(ValueError, match=UNREADABLE) as raised:
+        kept_nets.between(tmp_path / "source.kicad_pcb", tmp_path / "written.kicad_pcb")
+    assert not isinstance(raised.value, kept_nets.Unreadable)
 
 
 # --- the written board is not the plan -------------------------------------------------------------------------
