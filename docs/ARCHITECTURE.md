@@ -109,6 +109,7 @@ The server (`server.py`) starts with a small set of tools and keeps the rest in 
   - and the pair `propose_dangling_copper_removal` / `confirm_dangling_copper_removal` (KiCad DRC `track_dangling` and `via_dangling` items, removed into a new revision, issue 246),
   - and `propose_track_window_clear` / `propose_track_end_moves` with one `confirm_track_edit` (remove the segments of a net inside a window, or move track ends in place, in page coordinates, issue 298),
   - and `propose_via_edits` (single named vias added, removed and moved in one call, with the open links that makes, applied by `confirm_track_edit`, issue 639),
+  - and the pair `propose_part_move` / `confirm_part_move` (parts moved and their tracks redrawn as one change on one revision: the copper that ends on a moved pad goes, `add_traces` draws at the new pads, KiCad's DRC judges before and after, issue 933),
   - `propose_track_width_edits` (the width of named tracks set, also narrower, never below the board minimum or a custom rule, and below the class width only on purpose; applied by `confirm_track_edit`, issue 668),
   - and the pair `propose_track_cleanup` / `confirm_track_cleanup` (duplicate tracks removed and collinear joints merged into one track, exactly, issue 304),
   - and the read-only `query_board_window` (nets, tracks, arcs, vias and pads in rectangles, raw page coordinates, issue 383),

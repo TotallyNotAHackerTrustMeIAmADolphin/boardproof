@@ -1,0 +1,6 @@
+[writing_tool.confirm_part_move]
+self_check = "reload-verify"
+proof = [
+    "tests/test_part_move_933.py::test_the_self_check_fires_on_a_corrupted_write",
+]
+note = "Issue 933: the revision, reloaded, equals the proposed tree but for the zone fill; KiCad's nets of every changed item are compared (new differences refuse)."

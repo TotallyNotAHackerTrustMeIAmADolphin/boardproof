@@ -36,6 +36,7 @@ Part of the `kicad-route-finishing` skill (SKILL.md beside this file). Each tool
 | Dangling vias and stubs DRC reports; duplicates and collinear joints | `propose_dangling_copper_removal`, `propose_track_cleanup` | |
 | Snap near misses | `propose_track_end_snaps` | before merging joints |
 | Move track ends; a section re-laid | `propose_track_end_moves`; `propose_track_window_clear` then `add_traces` | |
+| Move parts and redraw their tracks at once | `propose_part_move` | board-local mm; takes the tracks and vias that end on a moved pad; read `kept` and `drc` |
 | Add, remove, move vias | `propose_via_edits` | clearances are not checked: run `check_changed_copper` on added and moved vias |
 | Straighten jogs; even a bundle | `propose_jog_straightening`, `propose_bundle_pitch` | name sense pairs in `protect_nets` |
 | Widths | `propose_track_widening` (widest that fits), `propose_track_width_edits` (a given width, narrower, in a pour) | run `propose_zone_refill` when `refill_needed` |

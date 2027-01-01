@@ -36,7 +36,8 @@ verdicts compare code and docstrings; no tool has been measured on the source bo
 
 The scripts' route library (rip-up, add track, add via, guided single-net route) maps to
 `propose_track_window_clear`, `add_traces`, `propose_via_edits`, `propose_track_width_edits` and `check_changed_copper`; the guided route is
-`propose_guided_route` / `confirm_guided_route` (issue 489).
+`propose_guided_route` / `confirm_guided_route` (issue 489). A part moved together with its tracks is one
+`propose_part_move` / `confirm_part_move` (issue 933).
 
 Never port a script as is: each saves through pcbnew over the write layer (hard rule 1), some save over
 their input, all read convenience geometry (hard rule 2) and carry board-specific net names and

@@ -162,6 +162,7 @@ NON_REPORTING_META_AND_WRITERS: frozenset[str] = frozenset({
     "confirm_guided_route",
     "confirm_jog_straightening",
     "confirm_pad_stitching_vias",
+    "confirm_part_move",
     "confirm_route",
     "confirm_track_cleanup",
     "confirm_track_edit",

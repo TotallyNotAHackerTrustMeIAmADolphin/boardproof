@@ -344,7 +344,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import programs, board_frame, board_routing_view, board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, decoupling_copper, copper_width_compare, dangling_copper as _dangling_copper, drc_limits, guided_route as _guided_route, jog_straightening as _jog_straightening, kept_nets, kicad_cli, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, pin_tracks, placement_anchor, placement_quality, raw_geometry, report_nets, route_selection, rule_files, spec_check, track_edit as _track_edit, track_lock, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
+from boardproof import programs, board_frame, board_routing_view, board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, decoupling_copper, copper_width_compare, dangling_copper as _dangling_copper, drc_limits, guided_route as _guided_route, jog_straightening as _jog_straightening, kept_nets, kicad_cli, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, part_move as _part_move, pin_tracks, placement_anchor, placement_quality, raw_geometry, report_nets, route_selection, rule_files, spec_check, track_edit as _track_edit, track_lock, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
 from boardproof.routers import kicad_routing_tools as krt_backend
 from boardproof.toolsets import verification
 
@@ -3057,6 +3057,20 @@ def _planned_answer(path: Path, root: Any, nodes: list, origin: Any, output_dir:
     return answer
 
 
+def _placement_tool(name: str) -> Callable:
+    """A tool of the placement toolset as that toolset registers it, whether it is loaded or not."""
+    from boardproof.toolsets import placement
+
+    class _Taken:
+        tools: dict[str, Callable] = {}
+
+        def add_tool(self, fn: Callable, name: str | None = None, **_kwargs: Any) -> None:
+            self.tools[name or fn.__name__] = fn
+
+    placement.build(_Taken())
+    return _Taken.tools[name]
+
+
 def build(mcp: MCPServer) -> list[str]:
     """Register the routing toolset. See toolsets/registry.py for the contract."""
 
@@ -3242,6 +3256,52 @@ def build(mcp: MCPServer) -> list[str]:
         answer = {**copper, "status": status, "added": added, "errors": errors, **report, **frame,
                   **({"look": _track_edit.LOOK_NOTE, "picture_call": _picture_call(pcb_path, new, output_dir)} if added else {})}
         return {**answer, **_unlocked(locked, skipped, answer)}
+
+    def propose_part_move(pcb_path: str, moves: list[dict], traces: list[dict] | None = None, vias: list[dict] | None = None,
+                          also_remove: list[str] | None = None, remove_connected: bool = True,
+                          output_dir: str | None = None) -> dict:
+        """Dry run: the parts moved, their old tracks gone and new ones drawn, as one change."""
+        return _part_move.propose_part_move(
+            pcb_path, moves, traces, vias, also_remove, remove_connected, output_dir, place=_placement_tool("place_footprints"),
+            draw=add_traces, picture=board_routing_view.planned_picture, picture_dir=_own_picture_dir())  # never the revision folder
+
+    def confirm_part_move(pcb_path: str, revision_token: str) -> dict:
+        """Apply a propose_part_move proposal onto a new board revision."""
+        return _revision_checked(_part_move.confirm_part_move(pcb_path, revision_token), pcb_path)
+
+    mcp.add_tool(
+        propose_part_move,
+        description=(
+            "Dry run of moving parts AND redrawing their tracks as one change (hand routing includes the placement); writes "
+            "nothing to the board and returns a revision_token for confirm_part_move. All coordinates are board-local mm. "
+            "moves: place_footprints specs of parts that are on the board. traces: add_traces specs, pin names read at the NEW "
+            "places. vias: {at, net, size_mm, drill_mm, layers?}. By default (remove_connected) the tracks and vias that end on "
+            "a pad that moves go, back to the next junction, used pad or used via (a via with two other connections, counting a "
+            "stored zone fill per layer; a pour is no stop for a track, see drc.opened); a track that only runs past stays, a track with kept copper on its way is cut back to "
+            "there or, where there is no exact point for that, stays and is named in kept. also_remove: uuids of further tracks, arcs and "
+            "vias. Locked or grouped copper that would go, and a locked part, are refused by name. One refused spec refuses the "
+            "whole call (stage and errors). The answer: removed per net, kept, moved, drawn, vias, copper_shorts, "
+            "copper_counts and lost_connections_count of the quick copper check (the full lists in copper_full_lists.path), drc (KiCad's DRC on scratch copies: new_errors (new errors, findings of a copper check at any severity and dangling "
+            "copper), new_warnings, opened, open_links per net before and after), nets (length_mm, vias, crossings before and after) and picture with the old "
+            "places marked. status proposed, or incomplete with the reason (the token still applies exactly what is listed); "
+            "refused; and incomplete without a token where the move cannot be planned or proven. Nothing searches a position "
+            "or re-routes. Silk and text findings that new copper cannot change are not judged; where the project sets one to error "
+            "the status is incomplete."
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        confirm_part_move,
+        description=(
+            "Apply a propose_part_move proposal: writes a NEW board revision with the parts, tracks and vias as proposed and the "
+            "zones refilled by KiCad, reloaded and compared with the proposal; the original is untouched. Nothing is written if "
+            "the reload differs, KiCad gives copper another net than written (unless the source board already did) or that "
+            "cannot be checked. Then KiCad's DRC judges it against the board before: status applied, or incomplete with the "
+            "reason (drc.new_errors, drc.opened). The revision_token is single use. This is not a routing or done claim: only a "
+            "verify_board PASS on the new revision may be reported as routed or done. " + write_layer.LOCK_SENTENCE
+        ),
+        annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    )
 
     def lock_copper(pcb_path: str, locked: bool = True, nets: list[str] | None = None,
                     uuids: list[str] | None = None, areas: list[dict] | None = None, detail: bool = False) -> dict:
@@ -4752,6 +4812,8 @@ def build(mcp: MCPServer) -> list[str]:
         "propose_guided_route",
         "confirm_guided_route",
         "add_traces",
+        "propose_part_move",
+        "confirm_part_move",
         "lock_copper",
         "propose_route_with_freerouting",
         "confirm_route",

@@ -58,6 +58,7 @@ _INNER: tuple[Colour, ...] = ((127, 200, 127), (206, 125, 44), (79, 203, 203), (
 _REPEAT = (5, 6, 7, 8, 10, 11, 12)
 _THROUGH, _EDGE, _WHITE, _INK = (150, 150, 150), (60, 60, 60), (255, 255, 255), (20, 20, 20)
 _GRID, _OPEN = (215, 215, 215), (0, 150, 0)
+_OLD = (200, 0, 160)  # the old place of a moved pad in a plan picture
 _TRACK_ALPHA, _PAD_ALPHA = 0.5, 0.3
 _MARGIN_MM = 1.0  # round the whole board
 _ARC_SAG_MM = 0.001
@@ -104,6 +105,7 @@ class _Plan:
     origin: Point
     links: list[tuple[Point, Point]] | None  # None: not asked for
     planned: list[_Track] = dataclasses.field(default_factory=list)  # tracks of a dry run, outlined
+    marked: list[list[Point]] = dataclasses.field(default_factory=list)  # closed rings: where moved pads were
 
 
 @dataclasses.dataclass
@@ -676,6 +678,8 @@ def _picture(board: _Board, box: Box, shown: list[str], dpi: int, net_names: boo
     if plan:
         for t in plan.planned:
             canvas.fill([("line", t.points, t.width)], _INK, 0.0, edge=_INK, least=1.5)
+        for ring in plan.marked:
+            canvas.fill([("line", ring, 0.0)], _OLD, least=1.5)
         for a, b in plan.links or ():
             canvas.fill([("line", [a, b], 0.0)], _OPEN, least=0.75)
         _grid_figures(canvas, plan.origin, lines, taken)
@@ -690,6 +694,7 @@ def _picture(board: _Board, box: Box, shown: list[str], dpi: int, net_names: boo
         legend.append((f"grid: board-local mm, every {_grid_step(canvas.scale)} mm", None))
         legend += [("open connection", _OPEN)] if plan.links is not None else []
         legend += [("black outline: planned track", None)] if plan.planned else []
+        legend += [("old place of a moved pad", _OLD)] if plan.marked else []
     if board.not_read:
         legend.append((f"{len(board.not_read)} item(s) could not be read", None))
     data = io.BytesIO()
@@ -712,16 +717,23 @@ def changed_area(nodes: list[Any]) -> list[float]:
     return [round(x0 - _MARGIN_MM, 4), round(y0 - _MARGIN_MM, 4), round(x1 + _MARGIN_MM, 4), round(y1 + _MARGIN_MM, 4)]
 
 
-def planned_picture(path: Path, root: Any, nodes: list[Any], origin: Point, output_dir: str, detail: bool = False) -> dict[str, Any]:
+def planned_picture(path: Path, root: Any, nodes: list[Any], origin: Point, output_dir: str, detail: bool = False, *,
+                    marked: list[list[Point]] | None = None, corners: list[Point] | None = None) -> dict[str, Any]:
     """The plan picture of the area of ``nodes``, track segments that stand in ``root`` and not in the file, outlined.
-    Raises where it cannot be drawn or written. Items of the board that could not be read are in ``not_read``."""
+    Raises where it cannot be drawn or written. Items of the board that could not be read are in ``not_read``.
+    ``marked``: rings drawn as the old place of moved pads. ``corners``: points the area holds too."""
     board = read_board(root)
     table = rg.net_table(root)
-    box = tuple(changed_area(nodes))
+    shown = [changed_area(nodes)] if nodes else []
+    if corners:
+        xs, ys = [p[0] for p in corners], [p[1] for p in corners]
+        shown.append([round(min(xs) - _MARGIN_MM, 4), round(min(ys) - _MARGIN_MM, 4),
+                      round(max(xs) + _MARGIN_MM, 4), round(max(ys) + _MARGIN_MM, 4)])
+    box = (min(b[0] for b in shown), min(b[1] for b in shown), max(b[2] for b in shown), max(b[3] for b in shown))
     dpi = _auto_dpi(box)  # type: ignore[arg-type]
     if (box[2] - box[0]) * (box[3] - box[1]) * (dpi / 25.4) ** 2 > MAX_PIXELS:
         raise ValueError("the area of the planned tracks is too large for one picture")
-    plan = _Plan(origin, None, [_track(node, table, board.layers) for node in nodes])
+    plan = _Plan(origin, None, [_track(node, table, board.layers) for node in nodes], marked or [])
     data, info = _picture(board, box, board.layers, dpi, False, {name: _colour(name) for name in board.layers}, detail, plan)  # type: ignore[arg-type]
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
