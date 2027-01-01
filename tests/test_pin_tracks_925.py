@@ -8,13 +8,14 @@ from pathlib import Path
 
 import pytest
 from mcp.server.mcpserver import MCPServer
+from PIL import Image
 
-from boardproof import kicad_cli, write_layer
-from boardproof.toolsets import routing
+from boardproof import drc_limits, kicad_cli, write_layer
+from boardproof.toolsets import diagnostics, routing
 from tests import test_courtyard_pad_forms as forms
 
 PROJECT = Path(__file__).parent / "fixtures" / "simple_led.kicad_pro"
-ORIGIN = (100, 50)  # the top left corner of the outline: board-local = page - ORIGIN
+ORIGIN = (100.3, 50.4)  # the top left corner of the outline: board-local = page - ORIGIN
 CHIP = (20, 10)  # the chip's place, board-local; it is turned by 90 degrees, so its left row lies at the bottom
 PINS = [-1.0, -0.6, -0.2, 0.2, 0.6, 1.0]  # 0.4 mm pitch
 PARTS = [-2.0, -1.2, -0.4, 0.4, 1.2, 2.0]  # where the fan-out ends, 0.8 mm pitch
@@ -41,7 +42,7 @@ def _build(path: Path, *more) -> Path:
     project = json.loads(PROJECT.read_text(encoding="utf-8"))
     project["net_settings"]["classes"][0] |= {"clearance": 0.1, "track_width": 0.127}
     project["board"]["design_settings"]["rules"] |= {"min_clearance": 0.1, "min_track_width": 0.1}
-    path.with_suffix(".kicad_pro").write_text(json.dumps(project), encoding="utf-8")
+    write_layer.save_project(project, path.with_suffix(".kicad_pro"))
     return path
 
 
@@ -49,6 +50,7 @@ def _build(path: Path, *more) -> Path:
 def tools():
     mcp = MCPServer("test")
     routing.build(mcp)
+    diagnostics.build(mcp)
     return {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
 
 
@@ -105,9 +107,57 @@ def test_what_is_not_proven_refuses_the_whole_call(tools, pcb, spec, words):
 
 
 def test_a_name_of_two_pads_a_pad_on_no_net_and_a_missing_project_refuse(tools, tmp_path):
-    more = [_footprint("J1", (130, 70), 0, _pad(1, (0, 0), (1, 1), "N1"), _pad(1, (2, 0), (1, 1), "N1"), _pad(2, (4, 0), (1, 1), ""))]
+    more = [_footprint("J1", (ORIGIN[0] + 30, ORIGIN[1] + 20), 0, _pad(1, (0, 0), (1, 1), "N1"), _pad(1, (2, 0), (1, 1), "N1"), _pad(2, (4, 0), (1, 1), ""))]
     pcb = _build(tmp_path / "b.kicad_pcb", *more)
     assert "'J1.1' names 2 pads (at [30.0, 20.0], [32.0, 20.0])" in tools["add_traces"](str(pcb), [{"from": "J1.1", "to": [1, 1]}])["reason"]
     assert "pad J1.2 is on no net" in tools["add_traces"](str(pcb), [{"from": "J1.2", "to": [1, 1]}])["reason"]
     pcb.with_suffix(".kicad_pro").unlink()
     assert "give width_mm" in tools["add_traces"](str(pcb), [FAN[0]])["reason"]
+
+
+def _plan(tools, pcb, tmp_path):
+    region = [[ORIGIN[0] + 13, ORIGIN[1] + 5, ORIGIN[0] + 28, ORIGIN[1] + 20]]  # 15 x 15 mm round the chip and the parts
+    return tools["render_board_routing"](str(pcb), str(tmp_path / "png"), regions=region, plan=True)
+
+
+def test_the_planning_picture_names_the_pads_has_a_board_local_grid_and_draws_open_connections(tools, pcb, tmp_path):
+    result = _plan(tools, pcb, tmp_path)
+    assert result["status"] == "ok", result
+    assert result["plan"] == {"frame": "board-local", "origin_mm": list(ORIGIN), "open_connections": 6, "open_connections_complete": True}
+    image = result["images"][0]
+    assert image["region_local_mm"] == [13, 5, 28, 20] and image["pads_without_label"] == [] and image["dpi"] == 2400
+    scale = 2400 / 25.4
+    with Image.open(image["png"]) as png:
+        picture = png.convert("RGB")
+
+    def at(x, y):
+        return picture.getpixel((int((x - 13) * scale), int((y - 5) * scale)))
+
+    def dark(x, y, w, h):
+        return sum(1 for i in range(int((x - w / 2 - 13) * scale), int((x + w / 2 - 13) * scale))
+                   for j in range(int((y - h / 2 - 5) * scale), int((y + h / 2 - 5) * scale)) if max(picture.getpixel((i, j))) < 90)
+
+    assert at(25, 10.5) == at(25.5, 10) == (215, 215, 215) and at(25.5, 10.5) == (255, 255, 255)  # lines on whole local mm
+    assert dark(19.0, 12.5, 0.16, 0.6) > 30 and dark(18.0, 16.0, 0.4, 0.14) > 30  # the text on U4.1 (turned) and on R1.1
+    halfway = ((19.0 + 18.0) / 2, (12.5 + 16.0) / 2)  # the open connection U4.1 - R1.1
+    assert any(at(halfway[0] + d / scale, halfway[1]) == (0, 150, 0) for d in range(-2, 3))
+    assert tools["add_traces"](str(pcb), FAN)["status"] == "complete"
+    assert _plan(tools, pcb, tmp_path)["plan"]["open_connections"] == 0
+
+
+def test_open_connections_that_kicad_does_not_report_make_the_plan_incomplete(tools, pcb, tmp_path):
+    project = pcb.with_suffix(".kicad_pro")
+    data = json.loads(project.read_text(encoding="utf-8"))
+    data["board"]["design_settings"]["rule_severities"] = {"unconnected_items": "ignore"}
+    write_layer.save_project(data, project)
+    result = _plan(tools, pcb, tmp_path)
+    assert (result["status"], result["ok"], result["code"], result["plan"]["open_connections_complete"]) == (
+        "incomplete", False, "open_connections_unknown", False)
+    project.unlink()
+    assert "project is not applied" in _plan(tools, pcb, tmp_path)["reason"]
+
+
+def test_a_list_that_kicad_cut_off_is_not_all_of_them(tools, pcb, tmp_path, monkeypatch):
+    monkeypatch.setattr(drc_limits, "list_limit", lambda kind: 6)
+    result = _plan(tools, pcb, tmp_path)
+    assert result["status"] == "incomplete" and "cuts its list" in result["reason"]

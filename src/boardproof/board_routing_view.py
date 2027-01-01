@@ -13,6 +13,8 @@ layer, in either order; a ``(padstack ...)`` has a size per layer, and an inner 
 Nothing is left out silently: an item that cannot be read makes the result ``incomplete`` and is listed with its reason, and so
 does a token that KiCad 10's parser does not take on the board, in a footprint, a track, an arc or a via (not looked for inside a
 pad, a zone or a via's padstack); pours, copper graphics and texts are counted.
+With ``plan`` (issue 925) the picture is one to plan tracks on: pad names, a millimetre grid in the board-local frame of
+``add_traces`` and the open connections of one ``kicad-cli`` DRC on a scratch copy.
 With ``tile_mm`` (issue 690) the whole board is drawn in overlapping tiles of one size: ``_tiles`` lays them from edge to edge of the
 board box and its margin, the answer lists every tile with its region, and one that could not be drawn or written is named.
 
@@ -54,6 +56,7 @@ _INNER: tuple[Colour, ...] = ((127, 200, 127), (206, 125, 44), (79, 203, 203), (
                               (242, 237, 161), (141, 203, 129), (237, 124, 51), (91, 195, 235), (247, 111, 142))  # fmt: skip
 _REPEAT = (5, 6, 7, 8, 10, 11, 12)
 _THROUGH, _EDGE, _WHITE, _INK = (150, 150, 150), (60, 60, 60), (255, 255, 255), (20, 20, 20)
+_GRID, _OPEN = (215, 215, 215), (0, 150, 0)
 _TRACK_ALPHA, _PAD_ALPHA = 0.5, 0.3
 _MARGIN_MM = 1.0  # round the whole board
 _ARC_SAG_MM = 0.001
@@ -90,6 +93,15 @@ class _Copper:
     hole_layers: set[str]
     through: bool
     split: tuple[str, str] | None = None
+    pin: tuple[str, str] | None = None  # (reference, pad number) of a pad
+
+
+@dataclasses.dataclass
+class _Plan:
+    """What ``plan`` adds: the board-local origin of ``add_traces`` and the open links as KiCad reports them (page mm)."""
+
+    origin: Point
+    links: list[tuple[Point, Point]]
 
 
 @dataclasses.dataclass
@@ -314,9 +326,11 @@ def read_board(root: Any) -> _Board:
         x, y, angle = rg.at_of(node, f"footprint {ref or '?'}")
         for child in (c for c in node.children if not c.is_atom):
             if child.name == "pad":
-                what = f"{ref or '?'} pad {child.values[0] if child.values and child.values[0] != '' else '?'}"
-                attempt(what, lambda child=child, what=what: board.copper.append(  # type: ignore[misc]
-                    _pad(child, rg.read_pad(child, (x, y), angle, ref or "?", rows), rg.net_name(child, table), layers, what, board)))
+                number = str(child.values[0]) if child.values else ""
+                what = f"{ref or '?'} pad {number or '?'}"
+                attempt(what, lambda child=child, what=what, number=number: board.copper.append(dataclasses.replace(  # type: ignore[misc]
+                    _pad(child, rg.read_pad(child, (x, y), angle, ref or "?", rows), rg.net_name(child, table), layers, what, board),
+                    pin=(ref, number))))
             elif child.name == "zone":
                 attempt(f"a zone of {ref or '?'}", lambda child=child: zone(child))  # type: ignore[misc]
             else:
@@ -478,7 +492,97 @@ def _clipped(a: Point, b: Point, w: int, h: int) -> tuple[Point, Point] | None:
     return (a[0] + (b[0] - a[0]) * t0, a[1] + (b[1] - a[1]) * t0), (a[0] + (b[0] - a[0]) * t1, a[1] + (b[1] - a[1]) * t1)
 
 
-def _names(canvas: _Canvas, tracks: list[_Track], copper: list[_Copper], colours: dict[str, Colour]) -> tuple[list[str], list[str]]:
+def _text_mask(font: Any, name: str) -> tuple[Image.Image, Image.Image]:
+    """``name`` as a mask, and the mask of the pale field under it."""
+    left, top, right, bottom = font.getbbox(name)
+    text = Image.new("L", (math.ceil(right - left) + 4, math.ceil(bottom - top) + 4), 0)
+    halo = text.copy()
+    ImageDraw.Draw(text).text((2 - left, 2 - top), name, font=font, fill=255)
+    ImageDraw.Draw(halo).rectangle((0, 0, *halo.size), fill=170)
+    return text, halo
+
+
+def _put(canvas: _Canvas, text: Image.Image, halo: Image.Image, centre: Point, angle: float, colour: Colour, taken: list[Box]) -> bool:
+    """Write the text turned by ``angle`` around ``centre`` where it lies inside the picture and on no other text."""
+    turned, back = (m.rotate(angle, expand=True, resample=Image.Resampling.BICUBIC) for m in (text, halo))
+    x0, y0 = round(centre[0] - turned.width / 2), round(centre[1] - turned.height / 2)
+    box = (x0, y0, x0 + turned.width, y0 + turned.height)
+    if x0 < 0 or y0 < 0 or box[2] > canvas.w or box[3] > canvas.h:
+        return False
+    if any(box[0] < o[2] and o[0] < box[2] and box[1] < o[3] and o[1] < box[3] for o in taken):
+        return False
+    canvas.image.paste(_WHITE, (x0, y0), back)
+    canvas.image.paste(colour, (x0, y0), turned)
+    taken.append(box)
+    return True
+
+
+def _pin_names(canvas: _Canvas, copper: list[_Copper], shown: set[str], taken: list[Box]) -> tuple[list[str], list[str]]:
+    """``U4.12 NET`` on every pad whose centre is in the picture, along the pad's longer side; without the net where that
+    is too long. Returns the pad names that got no label, and the texts with a character the font lacks."""
+    font = _font()
+    labelled: set[str] = set()
+    wanted: set[str] = set()
+    texts: set[str] = set()
+    for item in copper:
+        if item.pin is None or not item.pin[1]:  # a pad without a number has no name
+            continue
+        x, y = canvas.px(item.at)
+        shapes = [s for layer, found in item.shapes.items() if layer in shown for s in found]
+        if not shapes or not (0 <= x <= canvas.w and 0 <= y <= canvas.h):
+            continue
+        name = f"{item.pin[0] or '?'}.{item.pin[1]}"
+        net = "" if item.net.startswith("unconnected-(") else _unescaped(item.net)
+        wanted.add(name)
+        x0, y0, x1, y1 = _box_of(shapes)
+        angle = 90.0 if y1 - y0 > 1.2 * (x1 - x0) else 0.0
+        for text in dict.fromkeys((f"{name} {net}".rstrip(), name)):
+            if _put(canvas, *_text_mask(font, text), (x, y), angle, _INK, taken):
+                texts.add(text)
+                if text != name or not net:
+                    labelled.add(name)
+                break
+    return sorted(wanted - labelled), sorted(t for t in texts if _missing_characters(font, t))
+
+
+def _grid_step(scale: float) -> int:
+    return next((step for step in (1, 2, 5, 10, 20, 50, 100) if step * scale >= 30), 200)
+
+
+def _grid(canvas: _Canvas, origin: Point) -> list[tuple[bool, float, int]]:
+    """The lines of a grid on whole millimetres of the board-local frame; returns (is x, pixel, value) of each."""
+    step, lines = _grid_step(canvas.scale), []
+    draw = ImageDraw.Draw(canvas.image)
+    for axis, length in ((0, canvas.w), (1, canvas.h)):
+        start = (canvas.x0, canvas.y0)[axis] - origin[axis]
+        value = math.ceil(start / step - 1e-9) * step
+        while (at := (value - start) * canvas.scale) <= length:
+            draw.line([(at, 0), (at, canvas.h)] if axis == 0 else [(0, at), (canvas.w, at)], fill=_GRID, width=1)
+            lines.append((axis == 0, at, value))
+            value += step
+    return lines
+
+
+def _grid_figures(canvas: _Canvas, origin: Point, lines: list[tuple[bool, float, int]], taken: list[Box]) -> None:
+    """The values of the grid lines at the top and left edge, and ticks of 0.1 mm where there is room for them."""
+    draw = ImageDraw.Draw(canvas.image)
+    if canvas.scale >= 50:
+        for axis, length in ((0, canvas.w), (1, canvas.h)):
+            start = (canvas.x0, canvas.y0)[axis] - origin[axis]
+            tenth = math.ceil(start * 10 - 1e-9)
+            while (at := (tenth / 10 - start) * canvas.scale) <= length:
+                size = 9 if tenth % 5 == 0 else 5
+                draw.line([(at, 0), (at, size)] if axis == 0 else [(0, at), (size, at)], fill=_INK, width=1)
+                tenth += 1
+    font = _font()
+    for is_x, at, value in lines:
+        text, halo = _text_mask(font, str(value))
+        centre = (at, text.height / 2 + 9) if is_x else (text.width / 2 + 9, at)
+        _put(canvas, text, halo, centre, 0.0, _INK, taken)
+
+
+def _names(canvas: _Canvas, tracks: list[_Track], copper: list[_Copper], colours: dict[str, Colour],
+           taken: list[Box] | None = None) -> tuple[list[str], list[str]]:
     """Write one name per net and layer on its tracks, or on a pad or via of a net without a track in the picture.
     ``unconnected-(...)`` nets of pads get none. Returns the nets whose name found no room, and those with a character the font lacks."""
     font = _font()
@@ -501,27 +605,16 @@ def _names(canvas: _Canvas, tracks: list[_Track], copper: list[_Copper], colours
             found.append((0.0, (x, y), 0.0, max(y - canvas.px(_box_of(v)[:2])[1] for v in (*item.shapes.values(), item.hole) if v)))
     for key in [k for k, found in places.items() if k[1] and not found and (k[0], "") in places]:
         del places[key]  # only the edge of its track shows: the name goes to its pad or via
-    taken: list[tuple[float, float, float, float]] = []
+    taken = [] if taken is None else taken
     no_room: list[str] = []
     for (net, layer), found in sorted(places.items(), key=lambda kv: (max((p[0] for p in kv[1]), default=0.0), kv[0])):  # fewest places first
         name = _unescaped(net)
-        left, top, right, bottom = font.getbbox(name)
-        text = Image.new("L", (math.ceil(right - left) + 4, math.ceil(bottom - top) + 4), 0)
-        halo = text.copy()
-        ImageDraw.Draw(text).text((2 - left, 2 - top), name, font=font, fill=255)
-        ImageDraw.Draw(halo).rectangle((0, 0, *halo.size), fill=170)
+        text, halo = _text_mask(font, name)
         for length, (x, y), angle, aside in sorted(found, key=lambda p: -p[0])[: _LABEL_TRIES * 3]:
-            turned, back = (m.rotate(angle, expand=True, resample=Image.Resampling.BICUBIC) for m in (text, halo))
             if length < text.width:  # no room on the piece: beside it, so that the name does not hide the ends
                 turn = math.radians(angle)
                 x, y = x - math.sin(turn) * (text.height / 2 + aside), y - math.cos(turn) * (text.height / 2 + aside)
-            x0, y0 = round(x - turned.width / 2), round(y - turned.height / 2)
-            box = (x0, y0, x0 + turned.width, y0 + turned.height)
-            inside = x0 >= 0 and y0 >= 0 and box[2] <= canvas.w and box[3] <= canvas.h
-            if inside and not any(box[0] < o[2] and o[0] < box[2] and box[1] < o[3] and o[1] < box[3] for o in taken):
-                canvas.image.paste(_WHITE, (x0, y0), back)
-                canvas.image.paste(_darker(colours[layer]) if layer else _INK, (x0, y0), turned)
-                taken.append(box)
+            if _put(canvas, text, halo, (x, y), angle, _darker(colours[layer]) if layer else _INK, taken):
                 break
         else:
             no_room.append(f"{net} ({layer})" if layer else net)
@@ -556,8 +649,10 @@ def _touches(shapes: list[tuple], box: Box) -> bool:
     return x0 <= box[2] and x1 >= box[0] and y0 <= box[3] and y1 >= box[1]
 
 
-def _picture(board: _Board, box: Box, shown: list[str], dpi: int, net_names: bool, colours: dict[str, Colour], detail: bool) -> tuple[bytes, dict[str, Any]]:
+def _picture(board: _Board, box: Box, shown: list[str], dpi: int, net_names: bool, colours: dict[str, Colour], detail: bool,
+             plan: _Plan | None = None) -> tuple[bytes, dict[str, Any]]:
     canvas, on = _Canvas(box, dpi), set(shown)
+    lines = _grid(canvas, plan.origin) if plan else []
     for ring in board.outline:
         canvas.fill([("line", ring, 0.0)], _EDGE, least=0.75)
     copper = [c for c in board.copper if (c.hole_layers if c.hole else c.shapes.keys()) & on
@@ -573,10 +668,22 @@ def _picture(board: _Board, box: Box, shown: list[str], dpi: int, net_names: boo
         size = max(1.5, 0.25 * t.width * canvas.scale)
         for end in (t.points[0], t.points[-1]):
             canvas.fill([("line", [end], 2 * size / canvas.scale)], _darker(colours[t.layer]))
-    no_room, no_glyph = _names(canvas, tracks, copper, colours) if net_names else ([], [])
+    taken: list[Box] = []
+    unlabelled: list[str] = []
+    pin_glyphs: list[str] = []
+    if plan:
+        for a, b in plan.links:
+            canvas.fill([("line", [a, b], 0.0)], _OPEN, least=0.75)
+        _grid_figures(canvas, plan.origin, lines, taken)
+        unlabelled, pin_glyphs = _pin_names(canvas, copper, on, taken)
+    named = [c for c in copper if plan is None or c.pin is None]  # in a plan a pad's net stands in its label
+    no_room, no_glyph = _names(canvas, tracks, named, colours, taken) if net_names else ([], [])
+    no_glyph = sorted({*no_glyph, *pin_glyphs})
 
     zones, graphics = sum(1 for z in board.zones if z & on), sum(1 for _, g in board.graphics if g & on)
     legend: list[tuple[str, Colour | None]] = [*((name, colours[name]) for name in shown), ("dot: track end", None)]
+    if plan:
+        legend += [(f"grid: board-local mm, every {_grid_step(canvas.scale)} mm", None), ("open connection", _OPEN)]
     if board.not_read:
         legend.append((f"{len(board.not_read)} item(s) could not be read", None))
     data = io.BytesIO()
@@ -586,11 +693,49 @@ def _picture(board: _Board, box: Box, shown: list[str], dpi: int, net_names: boo
             "drawn": {"segments": kinds["segment"], "arcs": kinds["arc"], "vias": kinds["via"], "pads": kinds["pad"]},
             "not_drawn_on_these_layers": {"zones": zones, "copper_graphics": graphics},
             **output_detail.listing("names_without_room", no_room, detail), **output_detail.listing("names_with_missing_characters", no_glyph, detail)}
+    if plan:
+        info["region_local_mm"] = [round(v - plan.origin[i % 2], 6) for i, v in enumerate(box)]
+        info |= output_detail.listing("pads_without_label", unlabelled, detail)
     return data.getvalue(), info
 
 
-def _file_name(stem: str, box: Box, shown: Iterable[str], every: bool, net_names: bool, dpi: int) -> str:
-    return f"{stem}-routing-{'all' if every else '+'.join(shown)}-{'-'.join(f'{round(v, 4)}' for v in box)}-{dpi}dpi{'' if net_names else '-no-names'}.png"
+def _file_name(stem: str, box: Box, shown: Iterable[str], every: bool, net_names: bool, dpi: int, plan: bool = False) -> str:
+    return (f"{stem}-routing-{'all' if every else '+'.join(shown)}-{'-'.join(f'{round(v, 4)}' for v in box)}-{dpi}dpi"
+            f"{'' if net_names else '-no-names'}{'-plan' if plan else ''}.png")
+
+
+def _open_links(path: Path) -> tuple[list[tuple[Point, Point]], str | None]:
+    """The open links of the board as one ``kicad-cli`` DRC with refilled zones reports them on a scratch copy, as pairs of
+    page points, and why they may not be all of them (None: they are)."""
+    from boardproof import drc_limits, kicad_cli, rule_files
+    from boardproof.verify_board import _graded_copy  # the gate's copy of the project
+
+    data, why = rule_files.load_applied(path.with_suffix(".kicad_pro"))
+    if data is None:
+        return [], f"the project is not applied, so the fills cannot be judged: {why}"
+    try:
+        with _graded_copy(path) as scratch:
+            kicad_cli.ensure_kicad_cli_on_path()
+            report = kicad_cli.run_drc(scratch, refill_zones=True)
+        entries, ignored = report["unconnected_items"], {str(c["key"]) for c in report["ignored_checks"]}
+        if report["coordinate_units"] != "mm" or not isinstance(entries, list):
+            return [], "the DRC report is not one that is read"
+    except Exception as exc:  # noqa: BLE001 - unchecked is never "nothing open"
+        return [], f"the DRC did not run: {type(exc).__name__}: {exc}"
+    if "unconnected_items" in ignored:
+        return [], "the project ignores the check unconnected_items, so KiCad names no open connection"
+    links: list[tuple[Point, Point]] = []
+    for entry in entries:
+        try:
+            ends = [(float(item["pos"]["x"]), float(item["pos"]["y"])) for item in entry["items"]]
+            links.append((ends[0], ends[1]))
+        except (KeyError, IndexError, TypeError, ValueError):
+            pass
+    if len(entries) >= drc_limits.list_limit("unconnected_items"):
+        return links, f"KiCad cuts its list at {len(entries)} open connections: there may be more"
+    if len(links) != len(entries):
+        return links, f"{len(entries) - len(links)} open connection(s) of KiCad's report have no two places"
+    return links, None
 
 
 def _auto_dpi(box: Box) -> int:
@@ -638,7 +783,7 @@ def _tiles(cover: Box, size: tuple[float, float], overlap: float) -> tuple[list[
 
 def render_board_routing(pcb_path: str, output_dir: str, regions: Any = None, layers: Any = None, one_picture_per_layer: bool = False,
                          net_names: bool = True, dpi: Any = None, detail: bool = False, tile_mm: Any = None,
-                         tile_overlap_mm: Any = None) -> dict[str, Any]:
+                         tile_overlap_mm: Any = None, plan: bool = False) -> dict[str, Any]:
     """Read-only for the board: its routing without the pours, one PNG per region or tile (and per layer when asked)."""
     tiled = tile_mm is not None
     if tiled and regions is not None:
@@ -647,7 +792,9 @@ def render_board_routing(pcb_path: str, output_dir: str, regions: Any = None, la
         return _refuse("invalid_spec", "tile_overlap_mm needs tile_mm")
     if isinstance(dpi, str) and dpi != "auto":
         return _refuse("invalid_spec", f'dpi must be an integer from {DPI_MIN} to {DPI_MAX} or "auto"; got {dpi!r}')
-    auto = dpi == "auto" or (dpi is None and tiled)
+    if not isinstance(plan, bool):
+        return _refuse("invalid_spec", f"plan must be true or false, got {plan!r}")
+    auto = dpi == "auto" or (dpi is None and (tiled or plan))
     dpi = DPI_DEFAULT if auto or dpi is None else dpi  # the lowest that auto takes, so the limits below hold for it
     boxes = read_regions([[0, 0, 1, 1]] if regions is None else regions, dpi, DPI_MAX)
     if isinstance(boxes, dict):
@@ -690,6 +837,16 @@ def render_board_routing(pcb_path: str, output_dir: str, regions: Any = None, la
         if box[0] >= whole[2] or box[2] <= whole[0] or box[1] >= whole[3] or box[3] <= whole[1]:
             return _refuse("region_outside_board", f"region {k} {list(box)} mm does not touch the board {list(whole)} mm", board_box_mm=list(whole))
     colours = {name: _colour(name) for name in board.layers}
+    planned: _Plan | None = None
+    open_problem: str | None = None
+    if plan:
+        from boardproof import track_edit
+
+        frame = track_edit.frame(path)
+        if frame["origin_mm"] is None:
+            return _refuse("frame_unknown", f"the board-local frame of add_traces cannot be told: {frame['origin_problem']}")
+        links, open_problem = _open_links(path)
+        planned = _Plan((float(frame["origin_mm"][0]), float(frame["origin_mm"][1])), links)
     images: list[dict[str, Any]] = []
     not_drawn: list[dict[str, Any]] = []
     out_dir = Path(output_dir)
@@ -698,9 +855,9 @@ def render_board_routing(pcb_path: str, output_dir: str, regions: Any = None, la
     for k, box in enumerate(boxes):
         at = _auto_dpi(box) if auto else dpi
         for shown in sheets:
-            target = out_dir / _file_name(path.stem, box, shown, shown == board.layers, net_names, at)
+            target = out_dir / _file_name(path.stem, box, shown, shown == board.layers, net_names, at, plan)
             try:
-                data, info = _picture(board, box, shown, at, net_names, colours, detail)
+                data, info = _picture(board, box, shown, at, net_names, colours, detail, planned)
             except Exception as exc:  # noqa: BLE001 -- a tile that fails is named, the others are drawn
                 if not tiled:
                     raise
@@ -717,7 +874,8 @@ def render_board_routing(pcb_path: str, output_dir: str, regions: Any = None, la
             width, height = png_size(data)
             image = {"png": str(target), "width_px": width, "height_px": height, **info, **({"dpi": at} if auto else {})}
             if tiled and not detail:
-                image = {key: image[key] for key in ("png", "region_mm", "drawn", "names_without_room_count", *(["layers"] if one_picture_per_layer else []))}
+                image = {key: image[key] for key in ("png", "region_mm", "drawn", "names_without_room_count", *(["layers"] if one_picture_per_layer else []),
+                                                     *(["region_local_mm", "pads_without_label_count"] if plan else []))}
             images.append({"tile": names[k], **image} if tiled else image)
     loose = [c for c in board.copper if c.maybe]
     kinds = Counter(kind for kind, _ in board.graphics)
@@ -733,6 +891,12 @@ def render_board_routing(pcb_path: str, output_dir: str, regions: Any = None, la
     elif not auto and any(image["names_without_room_count"] for image in images) and any(_auto_dpi(box) > dpi for box in boxes):
         result["dpi_hint"] = 'net names found no room: dpi="auto" follows the size of the region'
     problems = []
+    if planned:
+        result["plan"] = {"frame": "board-local", "origin_mm": list(planned.origin), "open_connections": len(planned.links),
+                          "open_connections_complete": open_problem is None}
+        if open_problem:
+            result |= {"status": "incomplete", "ok": False, "code": "open_connections_unknown"}
+            problems.append(f"the open connections are not all drawn: {open_problem}")
     if not_drawn:
         result |= {"status": "incomplete", "ok": False, "code": "tiles_not_drawn"}
         problems.append(f"{len(not_drawn)} picture(s) of {len(missing)} tile(s) are missing: see tiles.not_drawn")
