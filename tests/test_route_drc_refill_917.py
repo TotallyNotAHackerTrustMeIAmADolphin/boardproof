@@ -61,6 +61,7 @@ def _stub_router(monkeypatch: pytest.MonkeyPatch, *attempts: list[dict]) -> None
     monkeypatch.setattr(krt, "route_delta", lambda *_a: {
         "trace_specs": left.pop(0) if len(left) > 1 else left[0], "via_specs": [],
         "removed_segment_count": 0, "removed_via_count": 0})
+    monkeypatch.setattr(routing, "lost_copper", lambda *_a: [])  # the stub router writes no routed copy
 
 
 def _propose(pcb: Path, **more: Any) -> dict:
@@ -226,7 +227,7 @@ def _stub_freerouting(monkeypatch: pytest.MonkeyPatch, pcb: Path) -> None:
     monkeypatch.setattr(routing, "_freerouting_problem", lambda *_a: None)
     monkeypatch.setattr(routing, "export_dsn_with_kicad", lambda *_a: {"exporter": "t", "snapshot_pcb": str(pcb)})
     monkeypatch.setattr(routing, "_freerouting_attempt", lambda *_a, **_k: {
-        "freerouting_log": {}, "import": {}, "trace_specs": ACROSS, "via_specs": [], "expected_copper": None})
+        "freerouting_log": {}, "import": {}, "trace_specs": ACROSS, "via_specs": [], "expected_copper": None, "lost_copper": []})
 
 
 def _propose_freerouting(pcb: Path, **more: Any) -> dict:

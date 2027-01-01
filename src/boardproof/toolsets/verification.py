@@ -1079,11 +1079,17 @@ def build(mcp: MCPServer) -> list[str]:
         leaves off itself. A report or project file that cannot be read makes status incomplete, with
         `incomplete_reasons`. `excluded_count` counts the findings the user excluded, listed and marked excluded.
 
+        readability: a warning beside the ERC result, never part of it, on whether a person can read this sheet and those below
+        it: verdict (findings, no_findings, incomplete), counts per finding and the worst places, from check_schematic_readability
+        (schematic toolset). Findings there stand whatever ERC counts.
+
         kicad-cli runs on the project's own file, so it can write <name>.kicad_prl (KiCad's local view settings) beside it.
         """
         path = Path(sch_path)
         if not path.is_file():
             return _incomplete(f"file not found: {sch_path}")
+        from boardproof import schematic_readability
+
         try:
             from kicad_tools.erc.report import parse_json_report
 
@@ -1104,6 +1110,7 @@ def build(mcp: MCPServer) -> list[str]:
         out["sheet_check"] = check
         out["groups"] = grouping.pop("groups")
         out["grouping"] = grouping
+        out["readability"] = schematic_readability.readability_note(path)
         return list_answer.answer("sch_run_erc", out, project=path.resolve().parent, detail=detail is True)
 
     def pcb_check_collisions(
@@ -3029,9 +3036,10 @@ def build(mcp: MCPServer) -> list[str]:
 
     from boardproof import stitching_vias as _stitching
 
-    def propose_stitching_vias(pcb_path: str, nets: list[str] | None = None, min_area_mm2: float = 1.0, output_dir: str | None = None) -> dict:
+    def propose_stitching_vias(pcb_path: str, nets: list[str] | None = None, min_area_mm2: float = 1.0, output_dir: str | None = None,
+                               locked: bool = False) -> dict:
         """Dry run: the stitching vias find_cut_off_zone_areas proposes."""
-        return _stitching.propose_stitching_vias(pcb_path, nets, min_area_mm2, output_dir)
+        return _stitching.propose_stitching_vias(pcb_path, nets, min_area_mm2, output_dir, locked=locked)
 
     def confirm_stitching_vias(pcb_path: str, revision_token: str) -> dict:
         """Apply a propose_stitching_vias proposal onto a new board revision."""
@@ -3046,7 +3054,7 @@ def build(mcp: MCPServer) -> list[str]:
             "zone net, min_area_mm2 filters) and lists in vias every area's proposed through via (net, x, y, size, drill, layers, "
             "area_layer, area_mm2); areas with no via point are in areas_without_via, the check's summary in coverage. Writes "
             "nothing and returns a revision_token (status nothing_to_do and no token when no area has a via point). One call "
-            "covers the board. " + _stitching.SIZE_SENTENCE
+            "covers the board. locked=true has the confirm write them locked. " + _stitching.SIZE_SENTENCE
         ),
         annotations=dict(_READ_ONLY_LOCAL),
     )

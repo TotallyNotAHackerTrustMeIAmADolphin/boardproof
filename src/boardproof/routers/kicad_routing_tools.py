@@ -1381,8 +1381,16 @@ def run_kicad_routing_tools(
     output_pcb = Path(output_pcb)
     json_out = output_pcb.with_name(output_pcb.stem + ".krt_summary.json")
     pour_info = board_pour_info(input_pcb) if input_pcb.is_file() else None
+    handed = input_pcb
+    if input_pcb.is_file():
+        from boardproof import track_lock
+
+        try:  # unlocked copper is ripped up or deleted by the router, and only its additions are applied (issue 920)
+            handed = track_lock.lock_for_router(input_pcb, output_pcb.parent / "locked_input")
+        except Exception as exc:  # noqa: BLE001 - never route a board whose copper the router may move
+            raise KicadRoutingToolsError(f"the existing copper could not be locked for the router: {exc}") from exc
     route_args = build_route_args(
-        input_pcb,
+        handed,
         output_pcb,
         escalation=escalation,
         clearance_mm=clearance_mm,
@@ -1394,7 +1402,7 @@ def run_kicad_routing_tools(
         advanced_flags=advanced_flags,
     )
     run = run_router_script(
-        "route.py", route_args, output_pcb=output_pcb, original_pcb=input_pcb, timeout=timeout,
+        "route.py", route_args, output_pcb=output_pcb, original_pcb=handed, timeout=timeout,
     )
     json_text = json_out.read_text(encoding="utf-8") if json_out.is_file() else None
     log = parse_route_log(run.pop("stdout_text"), json_text)
