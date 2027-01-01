@@ -686,15 +686,19 @@ def test_the_alias_group_names_are_read_by_the_bom(project, tools, name) -> None
     assert (row["lcsc"], row["lcsc_status"], row["lcsc_fields"]) == ("C25804", "ok", [name])
 
 
-@pytest.mark.parametrize("bad", ["C12x", "~", "12345"])
-def test_a_bad_value_in_an_lcsc_field_beside_a_good_number_is_a_warning(project, tools, bad) -> None:
-    # Review FOLLOW-UP: a malformed or placeholder LCSC field was dropped without a word when another field held a number.
+@pytest.mark.parametrize("bad", ["C12x", "12345"])
+def test_another_value_in_an_lcsc_field_beside_a_good_number_is_a_conflict(project, tools, bad) -> None:
+    # Issue 930: any other value names another part, so no number is picked.
     _set(tools, project, "R20", **{"LCSC": bad, "LCSC Part": "C25804"})
     row = _lines(bom_lcsc.check_bom(str(project)))["R20"]
-    assert (row["lcsc"], row["lcsc_status"]) == ("C25804", "ok")
-    ignored = [f for f in row["findings"] if f["code"] == "lcsc_ignored_value"]
-    assert len(ignored) == 1 and ignored[0]["severity"] == "warning" and f"LCSC={bad}" in ignored[0]["message"]
-    assert row["severity"] == "warning"
+    assert (row["lcsc"], row["lcsc_status"], row["severity"]) == (None, "conflict", "error")
+    assert f"LCSC={bad}" in next(f for f in row["findings"] if f["code"] == "lcsc_conflict")["message"]
+
+
+def test_the_placeholder_beside_a_good_number_is_silent(project, tools) -> None:
+    _set(tools, project, "R20", **{"LCSC": "~", "LCSC Part": "C25804"})
+    row = _lines(bom_lcsc.check_bom(str(project)))["R20"]
+    assert (row["lcsc"], row["lcsc_status"]) == ("C25804", "ok") and not _ignored(row)
 
 
 def test_a_supplier_part_of_another_supplier_beside_a_good_number_is_not_a_warning(project, tools) -> None:
@@ -721,11 +725,10 @@ def test_a_number_with_edge_whitespace_in_a_field_beside_a_good_number_is_no_war
     assert not _ignored(row) and row["severity"] != "warning"
 
 
-def test_the_ignored_value_warning_names_a_lower_case_field_as_written(project, tools) -> None:
+def test_the_conflict_names_a_lower_case_field_as_written(project, tools) -> None:
     _set(tools, project, "R20", **{"LCSC": "C25804", "lcsc part": "C12x"})
     row = _lines(bom_lcsc.check_bom(str(project)))["R20"]
-    ignored = _ignored(row)
-    assert len(ignored) == 1 and "lcsc part=C12x" in ignored[0]["message"]
+    assert "lcsc part=C12x" in next(f for f in row["findings"] if f["code"] == "lcsc_conflict")["message"]
 
 
 def test_no_ignored_value_warning_without_a_number_in_use(project, tools) -> None:
@@ -756,18 +759,9 @@ def _units_with(project, tools, monkeypatch, per_unit: list[dict[str, str]]) -> 
     return _lines(bom_lcsc.check_bom(str(project), references=["U9"]))["U9"]
 
 
-def test_a_bad_value_on_a_later_unit_of_a_multi_unit_part_is_a_warning(project, tools, monkeypatch) -> None:
+def test_another_value_on_a_later_unit_of_a_multi_unit_part_leaves_no_number(project, tools, monkeypatch) -> None:
     line = _units_with(project, tools, monkeypatch, [{"LCSC": "C25804"}, {"LCSC": "C25804", "LCSC Part": "C12x"}])
-    assert (line["lcsc"], line["lcsc_status"]) == ("C25804", "ok") and "units_disagree" not in line
-    ignored = _ignored(line)
-    assert len(ignored) == 1 and "LCSC Part=C12x" in ignored[0]["message"]
-
-
-def test_the_same_bad_value_on_every_unit_is_one_warning_not_one_per_unit(project, tools, monkeypatch) -> None:
-    both = {"LCSC": "C25804", "LCSC Part": "C12x"}
-    line = _units_with(project, tools, monkeypatch, [both, both])
-    ignored = _ignored(line)
-    assert len(ignored) == 1 and ignored[0]["message"].count("LCSC Part=C12x") == 1
+    assert not line["lcsc"] and line["lcsc_status"] != "ok" and line["severity"] == "error"
 
 
 # ---------------------------------------------------------------------------- issue 799: a lookup without an answer is not ok
@@ -848,7 +842,7 @@ def test_a_symbol_without_a_library_id_is_not_checked(project) -> None:
 def test_an_lcsc_field_that_names_no_one_number_is_not_checked(project, tools, fields) -> None:
     _set(tools, project, "R10", **fields)
     result = bom_lcsc.check_bom(str(project), references=["R10"])
-    assert result["status"] == "incomplete" and "not one C<digits> number" in result["reason"]
+    assert result["status"] == "incomplete" and ("not one C<digits> number" in result["reason"] or "fields of the part disagree" in result["reason"])
 
 
 def test_an_unreadable_index_is_incomplete_also_without_any_number(project, monkeypatch) -> None:

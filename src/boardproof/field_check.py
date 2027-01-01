@@ -379,8 +379,10 @@ def _alias_variants(used: list[tuple[str, dict[str, str]]]) -> list[dict[str, An
                     held.setdefault(folded.get(name.casefold()) if name in group else name, set()).add(ref)
         kind = ORDER_NUMBER if group is LCSC_ALIASES else MAKER_NUMBER if group is MPN_ALIASES else None
         differ = [{"reference": r["reference"], "fields": r["fields"]} for r in rows if r["group"] == kind]
-        if not differ and all(name == group[0] for name in held):
-            continue
+        if not differ:  # as before issue 930: the group's own spellings only
+            held = {name: refs for name, refs in held.items() if name in group}
+            if all(name == group[0] for name in held):
+                continue
         bad = {r["reference"] for r in differ}
         order = [n.casefold() for n in group]
         names = {name: sorted(held[name], key=lambda r: (r not in bad, r)) for name in sorted(held, key=lambda n: order.index(n.casefold()))}

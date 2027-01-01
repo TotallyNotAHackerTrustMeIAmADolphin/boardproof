@@ -62,7 +62,7 @@ def test_two_values_of_one_group_disagree(units, group) -> None:
 
 
 def test_the_export_writes_no_bom_for_a_part_with_two_numbers(tmp_path, tools) -> None:
-    shutil.copytree(GOLDEN, tmp_path / "p", ignore=shutil.ignore_patterns("manufacturing"))
+    copy_fixture(GOLDEN, tmp_path / "p", ignore=shutil.ignore_patterns("manufacturing"))
     sch = tmp_path / "p" / "golden_attiny1616_board.kicad_sch"
     said = tools["set_properties"](str(sch), [{"reference": "R1", "set": {"JLC": "C25905", "JLCPCB Part": "C11702"}}])
     assert list(said)[:2] == ["order_field_warning", "order_field_disagreements"]
