@@ -256,6 +256,7 @@ def test_what_either_check_did_not_judge_is_said(tmp_path: Path) -> None:
     result = _render(_board(tmp_path / "g.kicad_pcb", {**PARTS, "R3": (10.0, 5.0)}, nets), tmp_path / "out")
     assert "unclassified_shared_nets" in result["not_judged"]["check_decoupling_placement"]
     assert "not_measured" in result["not_judged"]["check_passive_distance"]
+    assert "did not judge everything" in result["summary"] and "check_passive_distance" in result["summary"]
 
 
 def test_the_distance_is_a_red_line_between_the_two_pads(board: Path, tmp_path: Path) -> None:
@@ -314,3 +315,32 @@ def test_proposals_are_refused_when_stale_or_of_another_board_and_optimization_o
 def test_two_boards_of_one_name_get_two_picture_folders(tmp_path: Path) -> None:
     folders = {placement._picture_call(str(tmp_path / d / "b.kicad_pcb"))["picture_call"]["arguments"]["output_dir"] for d in ("one", "two")}
     assert len(folders) == 2
+
+
+def _row(capacitor: str, *pairs: tuple[str, float], status: str = "too_far") -> dict:
+    listed = [{"ic": "U1", "pin": pin, "gap_mm": gap, "same_side": True} for pin, gap in pairs]
+    return {"capacitor": capacitor, "net": "+3V3", "status": status, "pairs": listed, "nearest": min(listed, key=lambda p: p["gap_mm"])}
+
+
+def _paired(rows: list[dict], values: dict[str, str]) -> dict[str, str | None]:
+    return {row["capacitor"]: pair and pair["pin"] for row, pair in placement_view._pairing(rows, values, 1.5)}
+
+
+def test_capacitors_and_pins_are_paired_with_the_smallest_sum_and_bulk_ones_give_way() -> None:
+    # both are nearest to pin 1: the sum is smallest with C2 at pin 2
+    rows = [_row("C1", ("1", 1.0), ("2", 9.0)), _row("C2", ("1", 2.0), ("2", 5.0))]
+    assert _paired(rows, {"C1": "100n", "C2": "100n"}) == {"C1": "1", "C2": "2"}
+    # the bulk one is nearest to pin 1, which the small one serves: it takes pin 2, and no line when that is served too
+    rows = [_row("C1", ("1", 1.0), ("2", 9.0)), _row("C9", ("1", 0.5), ("2", 8.0))]
+    assert _paired(rows, {"C1": "100n", "C9": "10u"}) == {"C1": "1", "C9": "2"}
+    rows = [_row("C1", ("1", 1.0)), _row("C9", ("1", 4.0))]
+    assert _paired(rows, {"C1": "100n", "C9": "10uF/16V"}) == {"C1": "1", "C9": None}
+    assert _paired(rows, {"C1": "100n", "C9": "100n"}) == {"C1": "1", "C9": "1"}
+
+
+def test_the_answer_starts_with_what_is_missing_and_the_paired_line_is_listed(tmp_path: Path) -> None:
+    parts = {**PARTS, "C2": (34.0, 5.0)}
+    nets = {**NETS, "+3V3": ["U1.8", "U1.7", "C1.1", "C2.1"], "GND": [*NETS["GND"], "C2.2"]}
+    result = _render(_board(tmp_path / "p.kicad_pcb", parts, nets), tmp_path / "out")
+    assert next(iter(result)) == "summary" and result["summary"].startswith("The pictures are good to use.")
+    assert sorted(row["pin"] for row in result["attention"]["far_capacitors"]) == ["U1.7", "U1.8"]
