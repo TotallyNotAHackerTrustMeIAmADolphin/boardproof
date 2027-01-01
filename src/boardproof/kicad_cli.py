@@ -27,6 +27,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import sys
 import tempfile
 from collections.abc import Callable, Iterator
@@ -132,6 +133,7 @@ def _version_sort_key(path: str) -> tuple:
 _FIRST_UNSUPPORTED = (10, 90)
 _VERSION_TIMEOUT_SECONDS = 60
 _versions: dict[tuple[str, int, int], str] = {}
+_versions_lock = threading.Lock()  # verify_board asks from two threads (issue 939): the second one waits for the answer
 _USE_KICAD_10 = "install KiCad 10 beside it, or set KICAD_CLI_PATH to a KiCad 10 kicad-cli"
 
 
@@ -145,14 +147,15 @@ def _version_of(cli: Path) -> str:
     try:
         stat = cli.stat()
         key = (str(cli), stat.st_mtime_ns, stat.st_size)
-        if key not in _versions:
-            proc = subprocess.run([str(cli), "version"], capture_output=True, encoding="utf-8", errors="replace",
-                                  check=False, timeout=_VERSION_TIMEOUT_SECONDS)
-            lines = (proc.stdout or "").strip().splitlines()
-            if proc.returncode != 0 or not lines or not re.match(r"\(?\d+\.\d+\.\d+", lines[0]):
-                raise ValueError(f"kicad-cli version exited {proc.returncode} and said {lines[:1]}")
-            _versions[key] = lines[0].strip()
-        return _versions[key]
+        with _versions_lock:
+            if key not in _versions:
+                proc = subprocess.run([str(cli), "version"], capture_output=True, encoding="utf-8", errors="replace",
+                                      check=False, timeout=_VERSION_TIMEOUT_SECONDS)
+                lines = (proc.stdout or "").strip().splitlines()
+                if proc.returncode != 0 or not lines or not re.match(r"\(?\d+\.\d+\.\d+", lines[0]):
+                    raise ValueError(f"kicad-cli version exited {proc.returncode} and said {lines[:1]}")
+                _versions[key] = lines[0].strip()
+            return _versions[key]
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ValueError(f"{type(exc).__name__}: {exc}") from exc
 

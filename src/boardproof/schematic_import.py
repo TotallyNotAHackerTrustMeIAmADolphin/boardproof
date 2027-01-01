@@ -61,6 +61,7 @@ from boardproof import (
     courtyard_area,
     drc_compare,
     footprint_courtyard,
+    footprint_page_form,
     kicad_cli,
     net_groups,
     output_detail,
@@ -456,7 +457,8 @@ def _tables_class() -> type:
 
         def __init__(self, project_dir: Path) -> None:
             self.project_dirs, self.project_dir = [project_dir], project_dir
-            version = re.match(r"(\d+)\.(\d+)", kicad_cli._run(["version"]).stdout.strip())
+            # the answer asked once per process: verify_board reads the tables too (issue 939), and it adds no run of its own
+            version = re.match(r"(\d+)\.(\d+)", kicad_cli._version_of(kicad_cli.find_kicad_cli()))  # noqa: SLF001
             if not version:
                 raise footprint_proof.Unproven("the version of kicad-cli cannot be read, so KiCad's configuration folder cannot be located")
             self.major = version[1]
@@ -651,6 +653,10 @@ def _extent(fp: Any, at: tuple[float, float] = (0.0, 0.0), angle: float = 0.0, *
         boxes = []  # the courtyard is what KiCad checks for overlap; the confirm's DRC judges the pads
     for x0, y0, x1, y1 in boxes:
         points += [raw_geometry.place(at, angle, p) for p in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+    # A new part's keepout reaches as far as its outline does (issue 939). Not that of a placed one: one that an earlier
+    # import left in library coordinates would stretch the part's box across the board.
+    if points and not placed:
+        points += [raw_geometry.place(at, angle, p) for p in footprint_page_form.zone_points(fp)]
     if not points:
         return None
     xs, ys = [p[0] for p in points], [p[1] for p in points]
@@ -1911,16 +1917,24 @@ def _plan_board(
     occupied = [f["at"] for f in facts.values() if f["at"] is not None]
     extents: dict[str, _Box] = {}
     resolved = {r: resolver.resolve(components[r].footprint) for r in new_refs}
-    for ref, (f, _source, _reason) in resolved.items():
+    unsupported: list[str] = []
+    for ref, (f, _source, _reason) in sorted(resolved.items(), key=lambda kv: _natural_key(kv[0])):
         if f is None:
             continue
         try:
-            box = _extent(write_layer.load(f))
+            library = write_layer.load(f)
+            if bad := footprint_page_form.unproven(library):  # issue 939
+                unsupported.append(f"{ref} ({components[ref].footprint}): {', '.join(bad)}")
+                continue
+            box = _extent(library)
         except (ValueError, footprint_courtyard.UnmeasuredPads) as exc:
             raise _Blocked(f"{ref}: the size of {components[ref].footprint} cannot be read, so it cannot be staged clear of "
                            f"the other parts, nothing was planned: {exc}") from exc
         if box is not None:
             extents[ref] = box
+    if unsupported:
+        raise _Blocked("a new part's library footprint holds an item whose form on a board is not proven, nothing was planned "
+                       "(take the item out of the library footprint, or add the part in KiCad): " + "; ".join(unsupported))
     try:
         outline, outline_problems = _staging_outline(root)
     except RawGeometryError as exc:
@@ -2872,6 +2886,8 @@ def _verify(
                 f"{ref}: raw (at ...) is {got}, planned {spec['staging_at']}",
                 f"footprint:{ref} (at ...)", spec["staging_at"], got,
             )
+        if problem := footprint_page_form.zone_problem(fp, write_layer.load(spec["file"])):  # issue 939
+            return f"{ref}: {problem}", f"footprint:{ref} (zone ...)", "the library footprint's zones at the part", problem
     after_facts = _footprint_facts(fresh)
     swapped = {w["reference"]: w["schematic"] for w in plan.get("swaps", [])}
     for ref, was in before_facts.items():  # re-import only adds: position stays, the lib id unless swapped
@@ -3041,6 +3057,7 @@ def _build_inner(
         node.name = "footprint"
         _apply_symbol_link(node, spec)
         node.set_value(0, spec["library_id"])  # nickname as KiCad's update-from-schematic writes it
+        footprint_page_form.to_page(node)  # zones and points to page coordinates (issue 939)
     sync = {
         "targets": _field_targets(plan, entry.get("update_fields", False)),
         "remove_extra": entry.get("remove_extra_fields", False),

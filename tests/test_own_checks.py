@@ -230,7 +230,7 @@ def test_the_worker_fills_the_section_and_leaves_the_project_alone(tmp_path: Pat
     assert _hashes(pcb.parent) == before
     rows = {r["kind"]: r for r in section["kinds"]}
     named = [*section.get("without_finding", []), *section.get("in_kicad_lists", [])]
-    assert sorted([*rows, *named]) == sorted(["collinear_joint", "duplicate_track", "tidiness", *own_checks.IGNORED_CHECKS,
+    assert sorted([*rows, *named]) == sorted(["collinear_joint", "duplicate_track", "footprint_zone_against_library", "tidiness", *own_checks.IGNORED_CHECKS,
                                               *(k.name for k in own_checks.FURTHER)]), section
     assert not set(rows) & set(named) and section["kinds"][0]["count"]  # a finding first
     assert rows["via_in_pad"]["count"] and rows["missing_courtyard"]["count"] == 1, rows
@@ -327,7 +327,7 @@ def test_a_worker_that_dies_is_failed_and_tidiness_can_be_switched_off(tmp_path:
     section = _finish(pcb, {own_warnings.KEY: own_warnings.read(pcb)}, tidiness=False)
     assert section["not_run"]["switched_off"] == ["tidiness"] and "tidiness" not in [r["kind"] for r in section["kinds"]]
     assert "via_in_pad" in section["not_run"]["failed"] and section["status"] == "partly_read"
-    assert all("boom" in r["reason"] for r in section["kinds"][2:]), section
+    assert all("boom" in r["reason"] for r in section["kinds"][len(own_warnings.KINDS):]), section
     said = owner_report.gate_entries({"runs": 3, "under_width": {"status": "checked", "items": []}, "lowered_checks": [],
                                       "parity": {"status": "required"}, own_warnings.KEY: section})
     assert sum("further check(s)" in e for e in said) == 1, said
