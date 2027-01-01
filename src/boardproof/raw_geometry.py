@@ -40,6 +40,12 @@ class RawGeometryError(ValueError):
     """A token the reader needs is missing or malformed; the message names it."""
 
 
+def _as_one(uid: str) -> str:
+    """One form for the spellings KiCad reads as the same uuid: capitals, braces, no dashes, up to eight digits for the end of an
+    otherwise zero one."""
+    return uid.strip("{}").replace("-", "").lower().rjust(32, "0")
+
+
 class UnmeasuredCopper(RawGeometryError):
     """The copper is there, but its form is not one that is proven measured."""
 

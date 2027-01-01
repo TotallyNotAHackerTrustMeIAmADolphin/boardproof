@@ -765,6 +765,10 @@ def _check_kept_nets(source_pcb: Path, source_bytes: bytes, tmp: Path, saves: li
         if Path(source_pcb).read_bytes() != source_bytes:
             raise kept_nets.NotCompared("the source board changed while the revision was built")
         found = [change for path in written for change in kept_nets.between(Path(source_pcb), Path(path))]
+    except kept_nets.Unreadable as exc:  # the self-check's refusal: the same one every tool gives for an unreadable revision
+        item = mismatch(Path(source_pcb).name, "the reload", "a result", str(exc))
+        raise Failed("error", f"the reload could not run on the written copy: {exc}", ok=False, code=WRITE_NOT_VERIFIED,
+                     mismatches={"count": 1, "items": [item]}) from exc
     except Exception as exc:  # noqa: BLE001 - what cannot be compared is not kept
         raise Failed("incomplete", f"KiCad saved the board, and whether it kept every net could not be compared ({exc}): "
                                    "nothing was written", ok=False, code="nets_not_compared") from exc
