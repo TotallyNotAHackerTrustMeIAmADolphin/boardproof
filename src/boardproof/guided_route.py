@@ -102,11 +102,11 @@ def _valid_positive(value: Any, *, high: float | None = None) -> bool:
     return math.isfinite(f) and f > 0.0 and (high is None or f <= high)
 
 
-def _valid_nonneg(value: Any, *, high: float | None = None) -> bool:
+def _valid_nonneg(value: Any) -> bool:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
     f = float(value)
-    return math.isfinite(f) and f >= 0.0 and (high is None or f <= high)
+    return math.isfinite(f) and f >= 0.0
 
 
 def _parse_direction(raw: Any) -> tuple[int, int] | None:

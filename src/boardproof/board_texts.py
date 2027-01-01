@@ -474,7 +474,7 @@ class _Side:
                 if node.name == "pad":
                     self._pad(node, owner, ref, pose, copper, stack)
                 elif node.name == "via":
-                    self._via(node, copper)
+                    self._via(node)
                 else:
                     self._item(node, owner, ref, pose)
             if owner is not None:
@@ -503,7 +503,7 @@ class _Side:
         if on & {self.silk, *_WILD["SilkS"]}:
             self.items[self.silk].append((name, ring))
 
-    def _via(self, node: Any, copper: str) -> None:
+    def _via(self, node: Any) -> None:
         from shapely.geometry import Point
 
         try:

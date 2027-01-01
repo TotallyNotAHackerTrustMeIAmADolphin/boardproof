@@ -3443,7 +3443,7 @@ def _cause(name: str, asked: str, got: str | None, version: int | None = None) -
     return "elsewhere"
 
 
-def _empty_tilde(name: str, asked: str, got: str | None, version: int | None) -> bool:
+def _empty_tilde(asked: str, got: str | None, version: int | None) -> bool:
     """A field set to ``~`` in a sheet below ``_TILDE_LITERAL_FROM``: KiCad reads it as an empty field, an ordinary edit
     (issue 183, former 161). Any field, not only the standard ones: parseSchField in KiCad's
     eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr_parser.cpp maps every raw ``~`` to empty below that version, which
@@ -3489,9 +3489,9 @@ def _field_values(node: SExp) -> dict[str, tuple[str, bool]]:
     return out
 
 
-def _kept_matches(name: str, kept: str, got: str, version: int | None) -> bool:
+def _kept_matches(kept: str, got: str, version: int | None) -> bool:
     """A field the call did not name still reads as before: each ``${...}`` may stand for any text KiCad expands it to."""
-    if _empty_tilde(name, kept, got, version):
+    if _empty_tilde(kept, got, version):
         return True
     pattern = ".*".join(re.escape(part) for part in re.split(r"\$\{[^}]*\}", kept))
     return re.fullmatch(pattern, got, re.DOTALL) is not None
@@ -3533,14 +3533,14 @@ def _netlist_follows(expected: list[dict], records: dict[str, list[dict]], versi
                 comp = comps[0]
                 for name, value in item["set"].items():
                     got = comp["value"] if name == "Value" else comp["fields"].get(name)
-                    if got != value and not _empty_tilde(name, value, got, version):
+                    if got != value and not _empty_tilde(value, got, version):
                         problems.append(f"{ref}: {name} asked {value!r}, netlist has " + (repr(got) if got is not None else "no such field"))
                         causes.append(_cause(name, value, got, version))
                 for name, (value, private) in item.get("keep", {}).items():  # a field the call did not name must not change either
                     if private:
                         continue  # KiCad leaves private fields out of the netlist
                     got = comp["value"] if name == "Value" else comp["fields"].get(name)
-                    if got is None or not _kept_matches(name, value, got, version):
+                    if got is None or not _kept_matches(value, got, version):
                         problems.append(f"{ref}: {name} not asked to change, was {value!r}, netlist has "
                                         + (repr(got) if got is not None else "no such field"))
                         causes.append(_cause(name, value, got, version))

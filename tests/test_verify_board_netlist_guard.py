@@ -102,10 +102,6 @@ def _break_first_value(sheet: Path) -> None:
     doc.save(sheet)
 
 
-def _guard_reasons(result: dict) -> list[str]:
-    return [r for r in result["incomplete_reasons"] if "netlist" in r or "load" in r]
-
-
 # --- reproduction, end to end on the real kicad-cli ----------------------------------------
 
 

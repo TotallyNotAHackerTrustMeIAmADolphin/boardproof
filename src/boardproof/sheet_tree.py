@@ -902,8 +902,6 @@ def _property(symbol: Any, name: str) -> str:
     return next((_atom(p, 1) for p in symbol.find_children("property") if _atom(p, 0) == name), "")
 
 
-def placed_references(
-    tree: SheetTree, project: str | None = None, *, on_board_only: bool = False
-) -> list[tuple[str, str]]:
+def placed_references(tree: SheetTree) -> list[tuple[str, str]]:
     """``(reference, sheet)`` of every record of ``placed_instances``."""
-    return [(r["ref"], r["sheet"]) for r in placed_instances(tree, project, on_board_only=on_board_only)]
+    return [(r["ref"], r["sheet"]) for r in placed_instances(tree)]

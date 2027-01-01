@@ -256,7 +256,7 @@ def propose_fab_rules(
     }
 
 
-def _verify(src: Path, state: dict, expected: list[dict], drc: Any) -> dict:
+def _verify(state: dict, expected: list[dict], drc: Any) -> dict:
     pcb = state["pcb"]
     name = pcb.with_suffix(dru.DRU_SUFFIX).name
     try:
@@ -319,7 +319,7 @@ def confirm_fab_rules(pcb_path: str | Path, revision_token: str, *, drc: Any = N
         out_dir,
         source_pcb=src,
         write=write,
-        verify=lambda _tmp, state: _verify(src, state, entry["expected"], drc),
+        verify=lambda _tmp, state: _verify(state, entry["expected"], drc),
         success="applied",
         before_verified="writing the fab rules failed before a revision was verified",
     )

@@ -50,7 +50,6 @@ Honest limitations captured here, not glossed over:
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest

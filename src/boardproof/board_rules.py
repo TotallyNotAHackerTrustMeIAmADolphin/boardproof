@@ -648,7 +648,6 @@ def _cli_version() -> str | None:
 
 
 # The tokenizer and rule model moved to boardproof.dru (issue 131); the old names stay for callers.
-_Str = dru.Str
 _tokenize_dru = dru.tokenize
 _atom = dru.atom
 _render = dru.render

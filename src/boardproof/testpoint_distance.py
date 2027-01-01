@@ -417,7 +417,7 @@ def _what(label: dict) -> str:
     return f"{label['kind']} {label.get('uuid', '')}".rstrip()
 
 
-def _solder(tps: list[_Copper], board: _Board, openings: dict[str, _Openings], by_opening: dict[str, dict[int, list[_Copper]]], limit: float) -> list[dict]:
+def _solder(tps: list[_Copper], openings: dict[str, _Openings], by_opening: dict[str, dict[int, list[_Copper]]], limit: float) -> list[dict]:
     """The same-net pads of other footprints whose mask opening is closer than ``limit`` to that of the test point pad."""
     import shapely
 
@@ -485,7 +485,7 @@ def _examine(src: Path, probe_mm: float, solder_mm: float, detail: bool, select:
             row = {**head, "pad": tps[0].label["pad"], "net": tps[0].net, "layers": [t.layer for t in tps]}
             if openings is not None:
                 row["exposed_on"] = [t.layer for t in tps if openings[t.layer].over(t.area())]
-                notes += [(head["uuid"], note) for note in _solder(tps, board, openings, by_opening, solder_mm)]
+                notes += [(head["uuid"], note) for note in _solder(tps, openings, by_opening, solder_mm)]
             rows.append(row | _judge(tps, board, bare, why, probe_mm, detail))
         lost = [u for u in board.unread if u["owner"] == id(fp)]
         rows += [{**head, "pad": u["item"]["pad"], "net": u["net"], "layers": u["layers"], "result": "unknown", "not_measured": [u["reason"]], "not_measured_count": 1} for u in lost]

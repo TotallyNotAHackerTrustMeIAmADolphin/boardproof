@@ -101,7 +101,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -118,12 +118,6 @@ TIER_EXTENDED = "extended"
 #: exempt unconditionally; Preferred is exempt "for Economic PCB assembly"
 #: per JLCPCB's FAQ -- see `setup_fee_exempt_economic` vs `jlcpcb_basic`.
 NO_SETUP_FEE_TIERS = frozenset({TIER_BASIC, TIER_PREFERRED})
-
-#: Preference order for cost-based tie-breaking. Lower is better. An unknown
-#: tier sorts *between* the fee-exempt tiers and confirmed Extended: we have
-#: no evidence it is cheap, but also no evidence it is not, so it must never
-#: rank above a part we have positively confirmed is fee-exempt.
-_TIER_RANK = {TIER_BASIC: 0, TIER_PREFERRED: 1, None: 2, TIER_EXTENDED: 3}
 
 _CLASS_PROPERTY_TO_TIER = {
     "basic component": TIER_BASIC,
@@ -482,16 +476,6 @@ def annotate_part_results(
     return annotated, report
 
 
-def tier_rank(tier: str | None) -> int:
-    """Cost-preference rank for a tier. Lower is better; unknown sorts between
-    the fee-exempt tiers and confirmed Extended.
-
-    This is a **tiebreaker only** -- see `toolsets.sourcing.is_match_ambiguous`
-    for where it is (and is not) allowed to influence a selection.
-    """
-    return _TIER_RANK.get(tier, _TIER_RANK[None])
-
-
 # --- local library assets --------------------------------------------------
 
 
@@ -666,7 +650,7 @@ def resolve_library_root(explicit: str | Path | None = None) -> dict | None:
     return None
 
 
-def library_status(explicit: str | Path | None = None) -> dict:
+def library_status() -> dict:
     """Report exactly what JLCPCB data is available locally, and what is not.
 
     Deliberately verbose about the degraded case: the index alone answers
@@ -675,7 +659,7 @@ def library_status(explicit: str | Path | None = None) -> dict:
     instead of quietly getting the `easyeda2kicad` path every time.
     """
     idx, reason = _index_or_reason(None)
-    layout = resolve_library_root(explicit)
+    layout = resolve_library_root()
     status: dict[str, Any] = {
         "status": "ok" if idx is not None else "degraded",
         "index_available": idx is not None,
@@ -687,7 +671,7 @@ def library_status(explicit: str | Path | None = None) -> dict:
         "submodule_path": SUBMODULE_RELATIVE_PATH,
         "fetch_command": SUBMODULE_FETCH_COMMAND,
     }
-    notes = library_notes(explicit)
+    notes = library_notes()
     if notes:
         status["library_notes"] = notes
     if idx is not None:
@@ -1014,9 +998,9 @@ def write_index(payload: dict, path: str | Path | None = None) -> dict:
     return {"status": "ok", "path": str(target), "parts": payload["counts"]["total"], "counts": payload["counts"]}
 
 
-def refresh_index(library_root: str | Path | None = None, *, commit: str | None = None) -> dict:
-    """Rebuild the vendored index from a local checkout (env var or explicit)."""
-    layout = resolve_library_root(library_root)
+def refresh_index() -> dict:
+    """Rebuild the vendored index from a local checkout."""
+    layout = resolve_library_root()
     if layout is None:
         return {
             "status": "unavailable",
@@ -1026,13 +1010,9 @@ def refresh_index(library_root: str | Path | None = None, *, commit: str | None 
                 f"Content Manager) and set {JLCPCB_LIBRARY_ENV_VAR} to the directory containing "
                 "'symbols/'."
             ),
-            "library_notes": library_notes(library_root),
+            "library_notes": library_notes(),
         }
-    built = build_index(layout["root"], commit=commit)
+    built = build_index(layout["root"])
     if built.get("status") != "ok":
         return built
     return write_index(built)
-
-
-def iter_tiers() -> Iterable[str]:
-    return (TIER_BASIC, TIER_PREFERRED, TIER_EXTENDED)

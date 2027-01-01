@@ -20,9 +20,6 @@ from boardproof.toolsets import manufacturing as manufacturing_toolset
 FIXTURES = Path(__file__).parent / "fixtures"
 PCB_FIXTURE = FIXTURES / "simple_led.kicad_pcb"
 SCH_FIXTURE = FIXTURES / "simple_led.kicad_sch"
-GOLDEN_PCB_FIXTURE = (
-    FIXTURES / "golden_attiny1616_board" / "golden_attiny1616_board.kicad_pcb"
-)
 
 
 def _build_and_get_fns(mcp: MCPServer) -> dict:

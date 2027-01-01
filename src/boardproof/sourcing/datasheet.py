@@ -475,7 +475,7 @@ def inspect_datasheet(
                     rows = table.extract()
                     if not rows or not any(any(cell for cell in row) for row in rows):
                         continue
-                    header_context = _table_header_context(page_text, table)
+                    header_context = _table_header_context(page_text)
                     entry = {"page": page_index + 1, "rows": rows}
                     if _PIN_TABLE_HEADER_RE.search(header_context):
                         pin_tables.append(entry)
@@ -532,9 +532,8 @@ def _filename_from_url(url: str) -> str:
     return name
 
 
-def _table_header_context(page_text: str, table) -> str:
-    """A small window of page text above the table's position, used to
-    classify what kind of table this is (pin table vs. ratings vs.
+def _table_header_context(page_text: str) -> str:
+    """The start of the page's text, used to classify what kind of table this is (pin table vs. ratings vs.
     dimensions) by nearby heading text rather than by cell contents alone.
     """
     return page_text[:400]

@@ -45,6 +45,7 @@ import asyncio
 import json
 import os
 import re
+import subprocess
 import sys
 import tomllib
 from collections import defaultdict
@@ -57,6 +58,7 @@ from types import MappingProxyType
 import pytest
 
 from tests import _tool_registry
+from tests._hermetic_git import hermetic_env
 
 REPO = Path(__file__).resolve().parents[1]
 SRC = REPO / "src" / "boardproof"
@@ -2987,3 +2989,131 @@ def test_the_bare_report_scan_sees_runs_and_leaves_comparisons_out():
     assert bare_report_words('assert run([cli, "pcb", "drc", p]).returncode == 0\nassert "x" in run([cli, "sch", "erc", p]).stdout') == 2
     assert bare_report_words('k("pcb", "drc", p)') == 1
     assert bare_report_words('if args[:2] == ["pcb", "drc"]:\n    run(["pcb", "upgrade"])\n    run(["sch", "export", "erc"])') == 0
+
+
+# --- top-level names that nothing uses (issue 904) ---------------------------------------
+
+_NAMED_WORD = re.compile(r"[A-Za-z_]\w*")
+
+
+def _names_read(tree: ast.Module) -> list[tuple[str, int]]:
+    """``(name, line)`` of every use: a read name, an attribute, an imported name, a word of a string that is no docstring."""
+    docstrings = {
+        id(node.body[0].value)
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.body and isinstance(node.body[0], ast.Expr)
+    }
+    uses: list[tuple[str, int]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Store):
+            uses.append((node.id, node.lineno))
+        elif isinstance(node, ast.Attribute):
+            uses.append((node.attr, node.lineno))
+        elif isinstance(node, ast.ImportFrom):
+            uses.extend((alias.name, node.lineno) for alias in node.names)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings:
+            uses.extend((word, node.lineno) for word in _NAMED_WORD.findall(node.value))
+    return uses
+
+
+# Decorators that register nothing, so what they decorate is judged like a plain definition.
+_PLAIN_DECORATORS = frozenset({"dataclass", "cache", "lru_cache", "contextmanager"})
+
+
+def _module_level(body: list[ast.stmt]) -> list[ast.stmt]:
+    """The statements that run at module level: ``body`` and the blocks of its ``if``, ``try``, ``with``, ``match`` and loops."""
+    out: list[ast.stmt] = []
+    for node in body:
+        if isinstance(node, (ast.If, ast.Try, ast.TryStar, ast.With, ast.For, ast.While, ast.Match)):
+            blocks = [getattr(node, name, []) for name in ("body", "orelse", "finalbody")]
+            blocks += [part.body for name in ("handlers", "cases") for part in getattr(node, name, [])]
+            out.extend(inner for block in blocks for inner in _module_level(block))
+        else:
+            out.append(node)
+    return out
+
+
+def _defined(node: ast.stmt) -> list[str]:
+    """The names a module-level statement defines that the scan judges."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        plain = all(_call_name(d.func if isinstance(d, ast.Call) else d) in _PLAIN_DECORATORS for d in node.decorator_list)
+        return [node.name] if plain else []
+    if isinstance(node, (ast.Assign, ast.AnnAssign)):
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        return [n.id for target in targets for n in ast.walk(target) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
+    return []
+
+
+def unused_top_level_names(trees: Mapping[str, ast.Module], checked: tuple[str, ...]) -> list[str]:
+    """``file:name`` of each function, class or name assigned with ``=`` at module level (inside ``if``, ``try``, ``with``,
+    ``match`` and loops too) of a ``checked`` tree that no tree of ``trees`` uses outside that statement. A use is a read name, an
+    attribute, an imported name or a word of a string that is no docstring, so equal names hide each other, and a use in a
+    file that is no tree (TOML, JSON, a shell script) is not seen. Not judged: dunders, ``pytest_`` hooks, and a definition
+    with a decorator outside ``_PLAIN_DECORATORS``. It does not defend against evasion: a name built from strings,
+    ``getattr`` on a computed string, ``exec``, dunder or frame access."""
+    uses: defaultdict[str, set[tuple[str, int]]] = defaultdict(set)
+    for rel, tree in trees.items():
+        for name, line in _names_read(tree):
+            uses[name].add((rel, line))
+    unused = []
+    for rel, tree in trees.items():
+        if not rel.startswith(checked):
+            continue
+        for node in _module_level(tree.body):
+            for name in _defined(node):
+                if name.startswith("pytest_") or (name.startswith("__") and name.endswith("__")):
+                    continue
+                if not any(f != rel or not node.lineno <= line <= node.end_lineno for f, line in uses[name]):
+                    unused.append(f"{rel}:{name}")
+    return sorted(unused)
+
+
+def test_unused_name_scan_names_only_what_nothing_uses() -> None:
+    trees = {
+        "src/a.py": ast.parse(
+            '"""dead_in_docstring"""\n'
+            "USED = 1\nDEAD = 2\ndead_in_docstring = 3\n"
+            "def recursive():\n    return recursive()\n"
+            "def by_string():\n    pass\n"
+            "@register\ndef registered():\n    pass\n"
+            "PAIRED, ALSO_PAIRED = 1, 2\n"
+            "if True:\n    NESTED = 1\n"
+            "@dataclass(frozen=True)\nclass Row:\n    pass\n"
+            "@functools.cache\ndef cached():\n    pass\n"
+            "@functools.lru_cache(maxsize=1)\ndef lru():\n    pass\n"
+            "@contextlib.contextmanager\ndef managed():\n    yield\n"
+            "def __private():\n    pass\n"
+            "try:\n    pass\nexcept ImportError:\n    IN_HANDLER = 1\n"
+            "try:\n    pass\nexcept* ValueError:\n    IN_STAR_HANDLER = 1\n"
+            "with x:\n    IN_WITH = 1\n"
+            "for i in x:\n    IN_FOR = 1\n"
+            "while x:\n    IN_WHILE = 1\n"
+            "match x:\n    case _:\n        IN_MATCH = 1\n"
+            "if x:\n    pass\nelse:\n    IN_ELSE = 1\n"
+            "try:\n    pass\nfinally:\n    IN_FINALLY = 1\n"
+            "if x:\n    if x:\n        DEEP = 1\n"
+            "ANNOTATED: int = 1\n"
+            "async def awaited():\n    pass\n"
+            "pytest_plugins = 1\n"
+        ),
+        "tests/b.py": ast.parse("from a import USED\nNAMES = ['by_string']\nUNCHECKED = 1\n"),
+    }
+    assert unused_top_level_names(trees, ("src/",)) == [
+        f"src/a.py:{name}" for name in (
+            "ALSO_PAIRED", "ANNOTATED", "DEAD", "DEEP", "IN_ELSE", "IN_FINALLY", "IN_FOR", "IN_HANDLER", "IN_MATCH", "IN_STAR_HANDLER",
+            "IN_WHILE", "IN_WITH", "NESTED", "PAIRED", "Row", "__private", "awaited", "cached", "dead_in_docstring", "lru", "managed",
+            "recursive",
+        )
+    ]
+
+
+def test_no_top_level_name_that_nothing_uses() -> None:
+    root = SRC.parents[1]
+    listed = subprocess.run(  # not the ignored files of one machine
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "src/*.py", "scripts/*.py", "evals/*.py", "tests/*.py"],
+        cwd=root, capture_output=True, text=True, encoding="utf-8", check=True, env=hermetic_env(),
+    ).stdout.split("\0")
+    trees = {rel: ast.parse((root / rel).read_text(encoding="utf-8"), filename=rel) for rel in sorted(listed) if rel and (root / rel).is_file()}
+    unused = unused_top_level_names(trees, ("src/", "scripts/"))
+    assert not unused, f"Nothing uses these names; remove them: {unused}"
