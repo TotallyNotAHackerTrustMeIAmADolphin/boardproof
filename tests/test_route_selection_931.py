@@ -226,3 +226,8 @@ def test_a_teardrop_is_no_pour(tmp_path: Path) -> None:
 def test_a_name_the_router_would_not_read_as_itself_is_not_handed_to_it(name: str) -> None:
     selection = route_selection.Selection(left_out=frozenset({"GND"}), routed=("VCC", name))
     assert selection.router_nets() == ("*",)
+
+
+def test_only_unconnected_pins_left_out_gets_no_sentence_with_an_empty_list() -> None:
+    selection = route_selection.Selection(left_out=frozenset({"unconnected-(U1-Pad1)"}), before_complete=False)
+    assert selection.note({}) == ""
