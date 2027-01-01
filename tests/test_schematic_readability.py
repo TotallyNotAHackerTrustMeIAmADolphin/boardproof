@@ -74,6 +74,12 @@ def clean_sheet():
     set_wire(diagonal, (100.33, 58.42), (104.14, 58.42))
     set_wire(vertical, (104.14, 58.42), (104.14, 90.17))
     root.append(vertical)
+    # issue 923: the overlaps of the find_overlaps engine also see texts on wires, on their own symbol and on their own part
+    led = next(label for label in root.find_children("label") if label.values[0] == "LED_ANODE")
+    set_at(led, 104.14, 69.85)
+    set_at(prop(symbol(root, "R1"), "Reference"), 110.49, 49.53)
+    set_at(prop(symbol(root, "R1"), "Value"), 110.49, 52.07)
+    set_at(prop(symbol(root, "#PWR03"), "Value"), 53.34, 35.56)
     return root
 
 
@@ -101,8 +107,8 @@ def test_clean_base_passes_every_rule():
 
 def test_the_fixture_as_written_has_its_one_diagonal_wire():
     report = sr.check_sheet(SIMPLE_LED)  # a path: loaded through the write layer
-    assert [v.rule for v in report.violations] == ["wire_not_orthogonal"]
-    message = report.violations[0].message
+    assert {v.rule for v in report.violations} == {"wire_not_orthogonal", "text_overlap"}  # issue 923: texts on wires and its own part
+    message = next(v for v in report.violations if v.rule == "wire_not_orthogonal").message
     assert "(100.33, 58.42) to (104.14, 90.17)" in message and "(104.14, 58.42)" in message  # the fix is named
 
 

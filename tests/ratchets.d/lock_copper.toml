@@ -1,0 +1,4 @@
+[writing_tool.lock_copper]
+self_check = "reload-verify"
+proof = ["tests/test_lock_copper_920.py::test_a_lock_that_does_not_read_back_is_refused"]
+note = "Issue 920: track_lock._lock_and_write saves through write_layer.save with a verify hook that reads every top-level node back from the temporary sibling; a difference is write_not_verified and the board is untouched."

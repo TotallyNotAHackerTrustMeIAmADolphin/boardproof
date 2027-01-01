@@ -46,6 +46,7 @@ def test_build_registers_expected_tools():
     names = routing_toolset.build(mcp)
     assert set(names) == {
         "add_traces",
+        "lock_copper",
         "propose_route_with_freerouting",
         "confirm_route",
         "propose_route_with_retry",

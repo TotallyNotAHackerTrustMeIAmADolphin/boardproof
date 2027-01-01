@@ -200,6 +200,7 @@ def test_krt_config_id_reaches_manufacturability_from_the_tool(tmp_path, monkeyp
         k, "route_delta",
         lambda *a: {"trace_specs": [], "via_specs": [], "removed_segment_count": 0, "removed_via_count": 0},
     )
+    monkeypatch.setattr(routing, "lost_copper", lambda *_a: [])  # the stub router writes no routed copy
     monkeypatch.setattr(routing, "_apply_specs", lambda *a, **kw: None)
     monkeypatch.setattr(
         routing, "_drc_summary",
