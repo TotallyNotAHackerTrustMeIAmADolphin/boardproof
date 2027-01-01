@@ -76,7 +76,7 @@
 **This project's own tools (open silent failures)**	78d2ef251b0b5bb7	- KRT narrows the golden board's 0.25 mm tracks to 0.2 mm and its 0.6 
 **This project's own tools (open silent failures)**	ea3b5ae65c70349c	- ~~`rung_result` orders refusals by `date` with a strict `<`.~~ Since
 **This project's own tools (open silent failures)**	53a11e6cbd26d757	- Residual of build ticket 58's orphan rule, by design: an orphan whos
-**This project's own tools (open silent failures)**	b58c4d016be1c042	- **Freerouting's DSN and SES go through KiCad itself since build tick
+**This project's own tools (open silent failures)**	4b3e54b239040123	- **Freerouting's DSN and SES go through KiCad itself since build tick
 **This project's own tools (open silent failures)**	f3be9d5fc4bdf406	- **What the removed `kicad_tools` DSN path got wrong** (history; the 
 **This project's own tools (open silent failures)**	2fec9131f21f58f7	- **Freerouting 2.5.0 does honour a tracks-only rule area (`wire_keepo
 **This project's own tools (open silent failures)**	b020a57f4966c923	- KiCad 10.0.7's own Specctra exporter (`pcbnew.ExportSpecctraDSN` in 
