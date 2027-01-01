@@ -24,7 +24,7 @@ from typing import Any
 from PIL import Image, ImageDraw
 
 from boardproof import board_frame, board_routing_view as view, courtyard_area, decoupling_check, output_detail
-from boardproof import passive_distance, placement_anchor, ratsnest, write_layer
+from boardproof import passive_distance, placement_anchor, placement_quality, ratsnest, write_layer
 from boardproof import raw_geometry as rg
 from boardproof.board_region import _refuse, read_regions
 from boardproof.copper_path_check import arc_points
@@ -847,7 +847,8 @@ def render_board_placement(pcb_path: str, output_dir: str, *, sides: Any = None,
     result: dict[str, Any] = {
         "status": "ok", "ok": True, "authoritative": False, "images": images, "frame": "board-local, as place_footprints takes it",
         "origin_mm": list(scenes[0].origin), "board_box_mm": [round(v, 4) for v in whole],
-        **{k: v for k, v in first.items() if k not in ("version", "file")}, "note": NOTE}
+        **{k: v for k, v in first.items() if k not in ("version", "file")},
+        "note": f"{NOTE} {placement_quality.MOVE_A_PART}" if first["numbers"]["crossings"] else NOTE}
     if tiled:
         result["tiles"] = {**tiles, "pictures": len(images)}
     problems = []

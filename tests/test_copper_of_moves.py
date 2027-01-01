@@ -6,6 +6,8 @@ synthetic tracks added through the write layer: a VCC track from J1 to R1, and a
 
 from __future__ import annotations
 
+import functools
+import json
 import shutil
 from pathlib import Path
 
@@ -13,7 +15,7 @@ import pytest
 from kicad_tools.sexp import parse_string
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import decoupling_copper, write_layer
+from boardproof import changed_copper, decoupling_copper, output_detail, write_layer
 from boardproof.toolsets import placement, routing
 from tests import test_connector_pin_labels as labels
 
@@ -48,6 +50,11 @@ def _tool(name: str):
     return mcp._tool_manager.get_tool(name).fn
 
 
+def _full(name: str):
+    """The tool with detail=true: the answer that carries every list (issue 929)."""
+    return functools.partial(_tool(name), detail=True)
+
+
 def _ids(rows: dict) -> set[str]:
     return {item["id"] for found in rows.values() for item in found}
 
@@ -65,18 +72,18 @@ def _damaged(result: dict) -> None:
 
 
 def test_place_footprints_names_the_short_and_the_lost_connection(pcb) -> None:
-    _damaged(_tool("place_footprints")(str(pcb), [ON_GND]))
+    _damaged(_full("place_footprints")(str(pcb), [ON_GND]))
 
 
 def test_a_move_that_breaks_nothing_stays_ok(pcb) -> None:
-    result = _tool("place_footprints")(str(pcb), [{"reference": "D1", "x": 19.0, "y": 5.0}])
+    result = _full("place_footprints")(str(pcb), [{"reference": "D1", "x": 19.0, "y": 5.0}])
     assert result["status"] == "ok", result
     assert result["copper_check"]["status"] == "complete" and not result["copper_hits"] and not result["lost_connections"]
 
 
 def test_what_was_there_before_is_not_blamed_on_the_move(pcb) -> None:
-    _tool("place_footprints")(str(pcb), [ON_GND])  # now R1 is shorted to GND
-    result = _tool("place_footprints")(str(pcb), [{"reference": "R1", "x": 13.0, "y": 16.0}])  # the same place
+    _full("place_footprints")(str(pcb), [ON_GND])  # now R1 is shorted to GND
+    result = _full("place_footprints")(str(pcb), [{"reference": "R1", "x": 13.0, "y": 16.0}])  # the same place
     assert result["status"] == "ok" and not result["copper_hits"], result
 
 
@@ -93,10 +100,10 @@ def test_a_board_without_a_project_is_not_ok(pcb) -> None:
 
 
 def test_autoplacement_names_it_in_the_proposal_and_at_the_confirm(pcb) -> None:
-    proposed = _tool("propose_autoplacement")(str(pcb), ["R1"])
+    proposed = _full("propose_autoplacement")(str(pcb), ["R1"])
     assert proposed["revision_token"] and proposed["status"] == "incomplete", proposed
     assert _lost(proposed) == {VCC_TRACK}
-    confirmed = _tool("confirm_autoplacement")(proposed["revision_token"])
+    confirmed = _full("confirm_autoplacement")(proposed["revision_token"])
     assert confirmed["status"] == "incomplete" and confirmed["applied"] == ["R1"], confirmed
     assert _lost(confirmed) == {VCC_TRACK}
 
@@ -107,15 +114,15 @@ def test_placement_optimization_names_it_in_the_proposal_and_at_the_confirm(pcb,
     monkeypatch.setattr(kicad_placer_tools, "placer_problem", lambda: None)
     monkeypatch.setattr(kicad_placer_tools, "run_place_simple", lambda *a, **k: {"output_pcb": None, "report": {}})
     monkeypatch.setattr(kicad_placer_tools, "placement_delta", lambda *a: {"R1": (149.0, 93.5, 0.0)})
-    proposed = _tool("propose_placement_optimization")(str(pcb))
+    proposed = _full("propose_placement_optimization")(str(pcb))
     assert proposed["revision_token"], proposed
     _damaged(proposed)
-    _damaged(_tool("confirm_placement_optimization")(proposed["revision_token"]))
+    _damaged(_full("confirm_placement_optimization")(proposed["revision_token"]))
 
 
 def test_add_traces_names_the_short_of_its_new_track(pcb) -> None:
     spec = {"start": [11.5, 6.0], "end": [11.5, 10.0], "layer": "F.Cu", "net": "GND", "width_mm": 0.3}  # over R1 pad 1
-    result = _tool("add_traces")(str(pcb), [spec])
+    result = _full("add_traces")(str(pcb), [spec])
     assert result["status"] == "incomplete", result
     assert any(h["net"] == "VCC" and h["touches"] for rows in result["copper_hits"].values() for h in rows)
 
@@ -213,7 +220,7 @@ def test_the_copper_zone_of_a_moved_footprint_needs_a_refill(pcb) -> None:
     _with_footprint(pcb, '(zone (net 3) (net_name "GND") (layer "F.Cu") (uuid "00000000-0000-4000-8000-000000000011") '
                          '(hatch edge 0.5) (connect_pads (clearance 0.2)) (min_thickness 0.25) (fill yes) '
                          f'(polygon {ring}) (filled_polygon (layer "F.Cu") {ring}))')
-    result = _tool("place_footprints")(str(pcb), [{"reference": "G1", "x": 20, "y": 3}])
+    result = _full("place_footprints")(str(pcb), [{"reference": "G1", "x": 20, "y": 3}])
     assert result["status"] == "incomplete", result
     assert [z["references"] for z in result["zone_refill"]] == [["G1"]], result
 
@@ -227,7 +234,7 @@ def test_a_zone_without_fill_is_never_ok_and_is_named_where_it_reaches(pcb, corn
         f'(connect_pads (clearance 0.2)) (min_thickness 0.25) (fill yes) (polygon (pts (xy {x} {y}) (xy {x + 2} {y}) '
         f'(xy {x + 2} {y + 2}) (xy {x} {y + 2}))))'))
     write_layer.save(root, pcb)
-    result = _tool("place_footprints")(str(pcb), [FREE])  # R1 to page (141, 80.5)
+    result = _full("place_footprints")(str(pcb), [FREE])  # R1 to page (141, 80.5)
     assert result["status"] == "incomplete" and bool(result["zone_refill"]) == named, result
 
 
@@ -244,7 +251,7 @@ def test_a_short_between_two_footprints_of_one_reference_is_named(pcb) -> None:
     for text in (_resistor("R7", 141, 80, 100), _resistor("R7", 155, 80, 200)):
         root.append(parse_string(text))
     write_layer.save(root, pcb)
-    result = _tool("place_footprints")(str(pcb), [{"reference": "R7", "x": 21.0, "y": 2.5}])  # the first onto the second, mirrored nets
+    result = _full("place_footprints")(str(pcb), [{"reference": "R7", "x": 21.0, "y": 2.5}])  # the first onto the second, mirrored nets
     assert result["status"] == "incomplete" and result["copper_hits"], result
 
 
@@ -270,7 +277,7 @@ def _append(pcb: Path, *texts: str) -> None:
 def test_shared_pad_uuids_hide_no_new_short(pcb) -> None:
     """P1 stands on the GND track already; P2, whose pads carry the same uuids, is moved onto it in the same call."""
     _append(pcb, _resistor("P1", 146, 93.5, 100, 500), _resistor("P2", 155, 80, 200, 500))
-    result = _tool("place_footprints")(str(pcb), [{"reference": "P1", "x": 10.0, "y": 16.0}, {"reference": "P2", "x": 15.0, "y": 16.0}])
+    result = _full("place_footprints")(str(pcb), [{"reference": "P1", "x": 10.0, "y": 16.0}, {"reference": "P2", "x": 15.0, "y": 16.0}])
     assert set(result["copper_hits"] or {}) == {"P2"}, result
 
 
@@ -283,12 +290,12 @@ def test_a_fault_made_worse_is_named(pcb) -> None:
 
 def test_a_lost_connection_between_footprints_of_one_reference_is_named(pcb) -> None:
     _append(pcb, _resistor("R7", 141, 80, 100), _resistor("R7", 141.5, 80, 200))
-    result = _tool("place_footprints")(str(pcb), [{"reference": "R7", "x": 15.0, "y": 2.5}])
+    result = _full("place_footprints")(str(pcb), [{"reference": "R7", "x": 15.0, "y": 2.5}])
     assert result["lost_connections"] and result["lost_connections"][0]["reference"] == "R7", result
 
 
 def test_a_netless_track_on_pads_is_not_called_a_short(pcb) -> None:
-    result = _tool("add_traces")(str(pcb), [{"start": [5.0, 8.73], "end": [11.5, 8.0], "layer": "F.Cu"}])
+    result = _full("add_traces")(str(pcb), [{"start": [5.0, 8.73], "end": [11.5, 8.0], "layer": "F.Cu"}])
     assert result["status"] == "incomplete" and result["copper_counts"]["shorts"] == 0, result
     assert result["copper_counts"]["not_judged"] and "without a net" in result["copper_summary"], result
     assert {h["finding"] for rows in result["copper_hits"].values() for h in rows} == {"not_judged"}, result
@@ -302,18 +309,20 @@ def test_a_pair_of_two_new_tracks_is_counted_once(pcb) -> None:
 
 def test_the_rows_are_cut_and_detail_lists_them(pcb, monkeypatch) -> None:
     monkeypatch.setattr(decoupling_copper, "ROW_CAP", 1)
-    specs = [{"start": [2, 2], "end": [6, 2], "net": "GND"}, {"start": [4, 1], "end": [4, 3], "net": "VCC"}]
+    specs = [{"start": [2, 2], "end": [6, 2], "net": "GND"}, {"start": [4, 1], "end": [4, 3], "net": "VCC"},
+             {"start": [3, 1], "end": [3, 3], "net": "VCC"}]
     start = shutil.copy(pcb, pcb.with_suffix(".start"))
     cut = _tool("add_traces")(str(pcb), specs)
-    assert sum(map(len, cut["copper_hits"].values())) == 1 and cut["copper_rows_cut"]["copper_hits"] == 2, cut
+    assert len(cut["copper_shorts"]) == 1 and cut["copper_shorts_count"] == 2 and cut["copper_shorts_truncated"], cut
+    assert {"new_item", "net", "item", "item_net", "item_id"} == set(cut["copper_shorts"][0]), cut
     shutil.copy(start, pcb)  # the board the first call saw
     full = _tool("add_traces")(str(pcb), specs, detail=True)
-    assert sum(map(len, full["copper_hits"].values())) == 2 and "copper_rows_cut" not in full, full
+    assert len(full["copper_shorts"]) == 2 and "copper_full_lists" not in full, full
     assert full["copper_check"]["skip_with"] == "check_copper=false", full
 
 
 def test_a_flipped_part_is_still_matched(pcb) -> None:
-    result = _tool("place_footprints")(str(pcb), [{"reference": "R1", "x": 5.0, "y": 3.0, "side": "back"}])
+    result = _full("place_footprints")(str(pcb), [{"reference": "R1", "x": 5.0, "y": 3.0, "side": "back"}])
     assert result["copper_check"]["status"] == "complete" and result["lost_connections"][0]["reference"] == "R1", result
 
 
@@ -331,7 +340,7 @@ def test_items_that_are_not_where_they_were_are_not_checked(pcb, name) -> None:
 
 def test_a_pair_through_a_hole_is_one_record_that_says_both(pcb) -> None:
     """A track over the through-hole J1 pad 1: one short, and it touches the hole, which KiCad lists as a second finding."""
-    result = _tool("add_traces")(str(pcb), [{"start": [3.0, 8.73], "end": [7.0, 8.73], "layer": "F.Cu", "net": "GND"}])
+    result = _full("add_traces")(str(pcb), [{"start": [3.0, 8.73], "end": [7.0, 8.73], "layer": "F.Cu", "net": "GND"}])
     [record] = [h for rows in result["copper_hits"].values() for h in rows if h.get("owner") == "J1 pad 1"]
     assert record["finding"] == "short" and record["touches"] and record["touches_hole"], record
     counts = result["copper_counts"]
@@ -370,3 +379,98 @@ def test_a_touch_measured_only_by_a_pads_box_is_not_judged() -> None:
     row = {"layer": "F.Cu", "distance_mm": -0.1}
     assert decoupling_copper._finding(pad, track, [(row, True)]) == "not_judged"
     assert decoupling_copper._finding(pad, track, [(row, False)]) == "short"
+
+
+# issue 929: the switched-off check is said first, the checked answer is short
+
+VIA = ('(via (at 148 93.5) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu") (net 3) '
+       '(uuid "00000000-0000-4000-8000-000000000003"))')  # under R1 pad 1 at ON_GND
+
+
+def test_without_the_check_the_answer_says_so_first_and_counts_what_lies_under_the_pads(pcb) -> None:
+    _append(pcb, VIA)
+    result = _tool("place_footprints")(str(pcb), [ON_GND], check_copper=False)
+    assert next(iter(result)) == "copper_summary" and result["copper_summary"].startswith("Copper was NOT checked"), result
+    assert result["tracks_and_vias_under_moved_pads"] == {"tracks": 1, "vias": 1}
+    assert "1 track(s) and 1 via(s) lie under the pads" in result["copper_summary"]
+    assert result["status"] == "incomplete" and "copper_shorts" not in result
+
+
+def test_without_the_check_a_free_place_names_no_count_and_an_unread_one_says_so(pcb, monkeypatch) -> None:
+    result = _tool("place_footprints")(str(pcb), [FREE], check_copper=False)
+    assert "under" not in result["copper_summary"] and "tracks_and_vias_under_moved_pads" not in result, result
+
+    def unreadable(*args):
+        raise ValueError("no such thing")
+
+    monkeypatch.setattr(changed_copper, "_read_items", unreadable)
+    result = _tool("place_footprints")(str(pcb), [ON_GND], check_copper=False)
+    assert "could not be counted (no such thing)" in result["copper_summary"], result
+
+
+def test_the_checked_answer_leads_with_the_shorts_and_keeps_the_full_lists_in_a_file(pcb) -> None:
+    _append(pcb, VIA)
+    start = shutil.copy(pcb, pcb.with_suffix(".start"))
+    short = _tool("place_footprints")(str(pcb), [ON_GND])
+    assert next(iter(short)) == "copper_shorts", list(short)
+    assert {"reference": "R1", "pad": "1", "net": "VCC", "item": "via", "item_net": "GND",
+            "item_id": "00000000-0000-4000-8000-000000000003"} in short["copper_shorts"]
+    assert short["copper_shorts_count"] == short["copper_counts"]["shorts"] and short["lost_connections_count"] == 1
+    assert not {"copper_hits", "lost_connections", "zone_refill"} & set(short), list(short)
+    kept = json.loads(Path(short["copper_full_lists"]["path"]).read_text(encoding="utf-8"))
+    shutil.copy(start, pcb)  # the board the first call saw
+    full = _tool("place_footprints")(str(pcb), [ON_GND], detail=True)
+    for key in ("copper_hits", "lost_connections", "zone_refill", "copper_check"):
+        assert kept[key] == full[key], key
+    assert "copper_full_lists" not in full and full["copper_hits"]["R1"]
+
+
+def test_the_short_answer_stays_long_when_there_is_no_file_for_the_lists(pcb, monkeypatch) -> None:
+    monkeypatch.setenv(output_detail.ENV_VAR, "relative")
+    result = _tool("place_footprints")(str(pcb), [ON_GND])
+    assert result["copper_hits"]["R1"] and result["lost_connections"] and "error" in result["copper_full_lists"], result
+    assert "detail=true" not in result["copper_full_lists"]["error"], result  # a repeat would find nothing
+    assert output_detail.ENV_VAR in result["copper_full_lists"]["error"], result  # why there is no file
+
+
+def test_a_proposal_keeps_its_full_copper_lists_outside_the_project(pcb) -> None:
+    before = sorted(pcb.parent.rglob("*"))
+    proposed = _tool("propose_autoplacement")(str(pcb), ["R1"])
+    kept = Path(proposed["copper_full_lists"]["path"])
+    assert not kept.is_relative_to(pcb.parent) and json.loads(kept.read_text(encoding="utf-8"))["lost_connections"]
+    assert sorted(pcb.parent.rglob("*")) == before
+
+
+def test_following_the_advice_of_a_skipped_check_names_the_short(pcb) -> None:
+    _append(pcb, VIA)
+    place = _tool("place_footprints")
+    said = place(str(pcb), [ON_GND], check_copper=False)["copper_summary"]
+    assert "after a written move, first move the parts away again" in said, said
+    place(str(pcb), [FREE], check_copper=False)  # back
+    again = place(str(pcb), [ON_GND])
+    assert "00000000-0000-4000-8000-000000000003" in [s.get("item_id") for s in again["copper_shorts"]], again
+
+
+def test_a_lost_connection_alone_makes_the_short_answer_incomplete(pcb) -> None:
+    result = _tool("place_footprints")(str(pcb), [FREE])
+    assert not any(result["copper_counts"].values()) and result["zone_refill_count"] == 0, result
+    assert result["status"] == "incomplete" and result["lost_connections_count"] == 1, result
+    assert "copper_full_lists.path" in result["copper_summary"], result
+
+
+def test_a_zone_refill_alone_makes_the_short_answer_incomplete(pcb) -> None:
+    ring = "(pts (xy 139 79) (xy 141 79) (xy 141 81) (xy 139 81))"
+    _with_footprint(pcb, '(zone (net 3) (net_name "GND") (layer "F.Cu") (uuid "00000000-0000-4000-8000-000000000011") '
+                         '(hatch edge 0.5) (connect_pads (clearance 0.2)) (min_thickness 0.25) (fill yes) '
+                         f'(polygon {ring}) (filled_polygon (layer "F.Cu") {ring}))')
+    result = _tool("place_footprints")(str(pcb), [{"reference": "G1", "x": 20, "y": 3}])
+    assert not any(result["copper_counts"].values()) and result["lost_connections_count"] == 0, result
+    assert result["status"] == "incomplete" and result["zone_refill_count"] == 1, result
+
+
+def test_the_short_answer_names_no_field_it_lacks_and_no_made_up_id(pcb) -> None:
+    result = _tool("add_traces")(str(pcb), [{"start": [3.0, 8.73], "end": [7.0, 8.73], "layer": "F.Cu", "net": "GND"}])
+    assert "(touches_hole in the full lists)" in result["copper_summary"], result
+    assert str(output_detail.KEPT_FILES) in result["copper_full_lists"]["holds"], result
+    assert not any(str(row.get("item_id", "")).startswith("no-uuid-") for row in result["copper_shorts"]), result
+    assert any("item_id" not in row for row in result["copper_shorts"]), result  # J1's pads carry no uuid
