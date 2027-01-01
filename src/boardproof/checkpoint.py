@@ -65,7 +65,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from boardproof import copy_measure, gate_state, kicad_lock, write_layer
+from boardproof import copy_measure, gate_state, kept_nets, kicad_cli, kicad_lock, write_layer
 
 if not hasattr(gate_state.GateState, "_fingerprint"):  # the gate field's hashing is reused, not copied
     raise ImportError("checkpoint reuses boardproof.gate_state.GateState._fingerprint, which no longer exists")
@@ -755,6 +755,26 @@ def make_tree_writable(root: Path) -> None:
                 os.chmod(name, os.stat(name).st_mode | stat.S_IWUSR)
 
 
+def _check_kept_nets(source_pcb: Path, source_bytes: bytes, tmp: Path, saves: list[Path]) -> None:
+    """Refuse a revision in which KiCad saved a board and a net of the source's copper is not kept (``kept_nets``, issue 919)."""
+    inside = _norm(tmp) + os.sep
+    written = sorted({_norm(p) for p in saves if _norm(p).startswith(inside)})
+    if not written:
+        return
+    try:
+        if Path(source_pcb).read_bytes() != source_bytes:
+            raise kept_nets.NotCompared("the source board changed while the revision was built")
+        found = [change for path in written for change in kept_nets.between(Path(source_pcb), Path(path))]
+    except Exception as exc:  # noqa: BLE001 - what cannot be compared is not kept
+        raise Failed("incomplete", f"KiCad saved the board, and whether it kept every net could not be compared ({exc}): "
+                                   "nothing was written", ok=False, code="nets_not_compared") from exc
+    if found:
+        raise Failed("error", f"KiCad changes the net of {len(found)} existing copper item(s) when it saves this board, so nothing was "
+                              f"written: {kept_nets.said(found)}. KiCad gives copper the net of the copper and pads it touches. Move the "
+                              "pad or the copper apart, give the copper that net yourself, or leave out the new copper that touches it, then propose again",
+                     ok=False, code="net_changed_by_save", net_changes={"count": len(found), "items": found[:_MAX_LISTED]})
+
+
 def build_revision(
     out_dir: Path,
     *,
@@ -807,17 +827,22 @@ def build_revision(
     try:
         try:
             out_dir.parent.mkdir(parents=True, exist_ok=True)
+            source_bytes = Path(source_pcb).read_bytes()
             sink = _COPY_SINK.set((_norm(tmp), copied))
             try:
-                state = write(tmp)
+                with kicad_cli.recording_saves() as saves:
+                    state = write(tmp)
             finally:
                 _COPY_SINK.reset(sink)
+            _check_kept_nets(source_pcb, source_bytes, tmp, saves)
         except Failed as exc:
             return fail(exc.status, exc.reason, **exc.extra)
         except Exception as exc:  # noqa: BLE001  (any write error: nothing may be left behind)
             return fail("incomplete", f"{before_verified}: {exc}")
         try:
-            fields = verify(tmp, state)
+            with kicad_cli.recording_saves() as saves:
+                fields = verify(tmp, state)
+            _check_kept_nets(source_pcb, source_bytes, tmp, saves)
         except NotVerified as exc:
             listed = {"count": len(exc.mismatches), "items": exc.mismatches[:_MAX_LISTED]}
             return {

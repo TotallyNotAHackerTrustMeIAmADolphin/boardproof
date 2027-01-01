@@ -464,6 +464,26 @@ def run_drc(
     )
 
 
+_SAVES: contextvars.ContextVar[list[Path] | None] = contextvars.ContextVar("kicad_saves", default=None)
+
+
+@contextlib.contextmanager
+def recording_saves() -> Iterator[list[Path]]:
+    """The boards KiCad is asked to save (``refill_and_save``, ``resave``, ``upgrade_board``) inside this block, for
+    ``checkpoint.build_revision``'s net check (``kept_nets``, issue 919)."""
+    saves: list[Path] = []
+    token = _SAVES.set(saves)
+    try:
+        yield saves
+    finally:
+        _SAVES.reset(token)
+
+
+def _saving(pcb_path: str | Path) -> None:
+    if (saves := _SAVES.get()) is not None:
+        saves.append(Path(pcb_path))
+
+
 def refill_and_save(
     pcb_path: str | Path, timeout: float | None = None, *, schematic_parity: bool = False, compare_only: bool = False
 ) -> dict:
@@ -479,6 +499,7 @@ def refill_and_save(
     its callers are frozen in tests/test_rule_files.py."""
     if not compare_only and (why := rule_files.problem(pcb_path)):
         raise KicadCliError(f"{rule_files.CODE}: a zone fill is not saved: {why}")
+    _saving(pcb_path)
     board = Path(pcb_path)
     with tempfile.TemporaryDirectory() as kept:
         original = Path(kept) / "original"
@@ -502,6 +523,7 @@ def refill_and_save(
 def resave(pcb_path: str | Path, timeout: float | None = None) -> None:
     """``kicad-cli pcb upgrade --force``: loads the board and SAVES it in place, without a refill or a DRC, as KiCad read it: its own tokens,
     and the net it gives each item. Call it on a scratch copy that is thrown away only (``net_groups``)."""
+    _saving(pcb_path)
     proc = _run(["pcb", "upgrade", "--force", str(pcb_path)], timeout)
     if proc.returncode != 0:
         raise KicadCliError(f"kicad-cli pcb upgrade exited {proc.returncode}:\nstdout: {proc.stdout}\nstderr: {proc.stderr}")
@@ -544,6 +566,7 @@ _DEFAULT_PCB_SVG_LAYERS = "F.Cu,B.Cu,F.Silkscreen,B.Silkscreen,Edge.Cuts"
 def upgrade_board(pcb_path: str | Path, timeout: float | None = None) -> None:
     """``kicad-cli pcb upgrade --force`` of ``pcb_path``: KiCad loads the board and writes it back
     in place as it read it. Only ever on a scratch copy. Raises ``KicadCliError`` on failure."""
+    _saving(pcb_path)
     proc = _run(["pcb", "upgrade", "--force", str(pcb_path)], timeout)
     if proc.returncode != 0:
         raise KicadCliError(f"kicad-cli pcb upgrade exited {proc.returncode}: {proc.stderr.strip() or proc.stdout.strip()}")

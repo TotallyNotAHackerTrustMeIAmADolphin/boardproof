@@ -343,7 +343,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import programs, board_frame, board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, decoupling_copper, copper_width_compare, dangling_copper as _dangling_copper, drc_limits, guided_route as _guided_route, jog_straightening as _jog_straightening, kicad_cli, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
+from boardproof import programs, board_frame, board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, decoupling_copper, copper_width_compare, dangling_copper as _dangling_copper, drc_limits, guided_route as _guided_route, jog_straightening as _jog_straightening, kept_nets, kicad_cli, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
 from boardproof.routers import kicad_routing_tools as krt_backend
 from boardproof.toolsets import verification
 
@@ -1064,6 +1064,18 @@ def import_ses_with_kicad(snapshot: dict, ses_path: str | Path, work_dir: str | 
             f"export, {live[:12]} now): the routed copper was made for the board as it was; route it again"
         )
 
+    try:
+        imported_into = write_layer.load(routed)
+        renetted = kept_nets.changes(write_layer.load(base), imported_into, kinds=kept_nets.ROUTER_KINDS, gone_is_change=False)
+        if renetted:
+            kept_nets.add_pads(imported_into, renetted)
+    except Exception as exc:  # noqa: BLE001 - what cannot be compared is not imported
+        raise KicadSpecctraError(f"whether KiCad's save of the routed copy kept every net could not be compared: {exc}") from exc
+    if renetted:
+        raise KicadSpecctraError(
+            f"KiCad changed the net of {len(renetted)} existing copper item(s) when it saved the imported session, so nothing "
+            f"of it is taken: {kept_nets.said(renetted)}. KiCad gives copper the net of the pads it touches"
+        )
     try:
         delta = krt_backend.route_delta(base, routed, digits=6)  # 1 nm: close to copper already there is still new
         raw = raw_copper_delta(write_layer.load(base), write_layer.load(routed))
