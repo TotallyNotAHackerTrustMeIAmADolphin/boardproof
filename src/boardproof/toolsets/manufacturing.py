@@ -389,7 +389,7 @@ _MANUFACTURER_FIELDS = ("manufacturer", "mfr", "mfg")
 def _lcsc_of(fields: dict[str, str]) -> str:
     """The LCSC part number among a symbol's fields; "Supplier Part" counts only when "Supplier" is LCSC (issue 473)."""
     lower = {k.lower(): v for k, v in fields.items() if v}
-    found = field_check.order_value(fields, field_check.LCSC_ALIASES)
+    found = field_check.order_value(fields, field_check.ORDER_NUMBER_NAMES)
     return found or (lower.get("supplier part", "") if lower.get("supplier", "").strip().lower() == "lcsc" else "")
 
 
@@ -457,7 +457,7 @@ def _bom_from_root(
             datasheet=c["datasheet"],
             description=c["description"],
             manufacturer=field_of(c, _MANUFACTURER_FIELDS),
-            mpn=field_check.order_value(c["fields"], field_check.MPN_ALIASES),
+            mpn=field_check.order_value(c["fields"], field_check.MAKER_NUMBER_NAMES),
             lcsc=_lcsc_of(c["fields"]),
             dnp="dnp" in c["properties"],
             in_bom="exclude_from_bom" not in c["properties"],

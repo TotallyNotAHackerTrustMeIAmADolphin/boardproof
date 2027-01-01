@@ -1,5 +1,5 @@
 """Issue 930: after a part exchange a second order-number field can still name the old part. Nothing may pick one
-in silence: the export writes no BOM, the BOM check says it, and every tool that writes the fields says it first."""
+in silence: the export writes no BOM, and every tool that writes the fields says it first."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from boardproof import assembly_variants, bom_lcsc, field_check, pre_order_check, write_layer
+from boardproof import assembly_variants, field_check, write_layer
 from boardproof.toolsets import manufacturing
 from boardproof.toolsets import project as project_toolset
 from tests import rename_fixture
@@ -89,8 +89,6 @@ def test_two_maker_numbers_warn_beside_an_order_number_and_stop_without_one(tmp_
     assert result["bom"] and result["status"] == "ok", result
     assert [r["reference"] for r in result["maker_number_warnings"]] == ["R1"]
     assert any("AAA-1,215" in w for w in result["warnings"])
-    line = next(ln for ln in bom_lcsc.check_bom(str(sch))["lines"] if ln["reference"] == "R1")
-    assert [f["severity"] for f in line["findings"] if f["code"] == "mpn_conflict"] == ["warning"]
     # another fab: nothing proves the assembler orders by that number
     assert manufacturing.export_manufacturing_package(pcb, tmp_path / "other", manufacturer="pcbway")["bom"] is None
     assert tools["set_properties"](str(sch), [{"reference": "R1", "remove": ["LCSC"]}])["ok"] is True
@@ -116,26 +114,24 @@ def _two_units(tmp_path, tools, first: dict, second: dict) -> Path:
     return sch
 
 
-def _u1(sch: Path, out: Path) -> tuple[dict, dict]:
-    export = manufacturing.export_manufacturing_package(sch.with_suffix(".kicad_pcb"), out)
-    return export, next(ln for ln in bom_lcsc.check_bom(str(sch))["lines"] if ln["reference"] == "U1")
+def _u1(sch: Path, out: Path) -> dict:
+    return manufacturing.export_manufacturing_package(sch.with_suffix(".kicad_pcb"), out)
 
 
-@pytest.mark.parametrize("name, code", [("LCSC", "units_disagree"), ("MPN", "mpn_conflict")])
-def test_another_value_under_the_same_name_on_the_second_unit_stops_the_bom(tmp_path, tools, name, code) -> None:
+@pytest.mark.parametrize("name", ["LCSC", "MPN"])
+def test_another_value_under_the_same_name_on_the_second_unit_stops_the_bom(tmp_path, tools, name) -> None:
     sch = _two_units(tmp_path, tools, {"LCSC": "C1", "MPN": "AAA"}, {name: "C2"})
-    export, line = _u1(sch, tmp_path / "out")
+    export = _u1(sch, tmp_path / "out")
     if name == "LCSC":
         assert export.get("bom") is None and export["order_field_disagreements"][0]["fields"] == {"LCSC": "C1 | C2"}, export
     else:  # a warning beside the order number, which both units hold
         assert export["maker_number_warnings"][0]["fields"] == {"MPN": "AAA | C2"}, export
-    assert code in {f["code"] for f in line["findings"]}
 
 
 def test_fields_the_units_hold_without_a_number_are_compared_over_all_units(tmp_path, tools) -> None:
     sch = _two_units(tmp_path, tools, {"JLCPCB": "Basic"}, {"JLCPCB": "Extended"})
-    export, line = _u1(sch, tmp_path / "out")
-    assert export.get("bom") is None and "lcsc_conflict" in {f["code"] for f in line["findings"]}, (export, line)
+    export = _u1(sch, tmp_path / "out")
+    assert export.get("bom") is None and export["order_field_disagreements"][0]["reference"] == "U1", export
 
 
 @pytest.mark.parametrize("first, second", [
@@ -151,7 +147,7 @@ def test_a_variable_on_a_part_of_two_units_is_not_proven(tmp_path, tools, first,
             if prop.get_string(0) in fields:
                 write_layer.set_string(prop, 1, fields[prop.get_string(0)])
     write_layer.save(root, sch)
-    export, _ = _u1(sch, tmp_path / "out")
+    export = _u1(sch, tmp_path / "out")
     assert export.get("bom") is None and export["order_field_disagreements"][0]["variable_not_resolved"] is True, export
 
 
@@ -186,8 +182,6 @@ def test_a_text_variable_in_these_fields_gets_no_bom(tmp_path, fields, group) ->
     assert set(rows) == {"C1", "R1"} and rows["R1"]["group"] == group and rows["R1"]["variable_not_resolved"] is True
     assert "write the literal" in rows["R1"]["note"]
     assert ("lcsc_overrides" in result["go_on"]) is False  # C1's maker variable is not ended by an override
-    line = next(ln for ln in bom_lcsc.check_bom(str(sch))["lines"] if ln["reference"] == "R1")
-    assert line["severity"] == "error", line
 
 
 def test_a_part_kept_out_of_the_bom_is_not_refused_for_a_variable(tmp_path) -> None:
@@ -196,21 +190,6 @@ def test_a_part_kept_out_of_the_bom_is_not_refused_for_a_variable(tmp_path) -> N
     _write_fields(sch, "R1", {"LCSC": "C25905", "MPN": "${VALUE}"}, in_bom="no")
     result = manufacturing.export_manufacturing_package(sch.with_suffix(".kicad_pcb"), tmp_path / "out")
     assert result["bom"] and "order_field_disagreements" not in result, result
-    line = next(ln for ln in bom_lcsc.check_bom(str(sch))["lines"] if ln["reference"] == "R1")
-    assert [f["severity"] for f in line["findings"] if f["code"] == "mpn_variable"] == ["warning"], line
-    pre = pre_order_check._bom_fields(sch.with_suffix(".kicad_pcb"), sch, result, False)
-    assert not any("different manufacturer" in str(r) for r in pre["reasons"]), pre
-
-
-def test_the_bom_check_compares_no_fields_of_unannotated_symbols_and_keeps_their_values(tmp_path, tools) -> None:
-    sch = Path(project_toolset._project_create(str(tmp_path / "p"), "demo")["schematic_path"])
-    assert tools["add_symbols"](str(sch), [
-        {"lib_id": "Device:R", "x": x, "y": 50.8, "ref": "R?", "value": value, "properties": {"LCSC": "C1", "MPN": n}}
-        for value, n, x in (("100nF", "AAA", 50.8), ("10uF", "BBB", 101.6))])["status"] == "ok"
-    result = bom_lcsc.check_bom(str(sch))
-    codes = {f["code"] for ln in result["lines"] for f in ln["findings"]}
-    assert "lcsc_on_different_values" in codes and "mpn_conflict" not in codes, result
-    assert result["status"] == "incomplete" and "not annotated" in result["reason"], result
 
 
 def test_a_part_with_no_symbol_on_the_sheets_is_refused_by_name(tmp_path, tools, monkeypatch) -> None:
@@ -245,27 +224,10 @@ def test_a_standalone_write_says_the_other_sheets_were_not_compared(tmp_path, to
     assert done["ok"] is True and "order_field_check_incomplete" in done, done
 
 
-def test_two_unannotated_parts_are_not_one_part_that_disagrees(tmp_path, tools) -> None:
-    sch = Path(project_toolset._project_create(str(tmp_path / "p"), "demo")["schematic_path"])
-    assert tools["add_symbols"](str(sch), [{"lib_id": "Device:R", "x": x, "y": 50.8, "ref": "R?", "properties": {"LCSC": n}}
-                                           for n, x in (("C1", 50.8), ("C2", 101.6))])["status"] == "ok"
-    assert tools["get_properties"](str(sch))["alias_variants"] == []
-
-
-def test_naming_the_supplier_says_it_and_a_count_of_null_is_no_clean_project(project, tools) -> None:
+def test_naming_the_supplier_says_it(project, tools) -> None:
     _set(tools, project, "R20", {"LCSC": "C1", "Supplier Part": "X-9"})
     done = _set(tools, project, "R20", {"Supplier": "LCSC"})
     assert next(iter(done)) == "order_field_warning", done
-    unread = field_check.order_counts({"no_findings": True}, str(project.parent / "no_such.kicad_sch"))
-    assert unread["parts_with_disagreeing_order_numbers"] is None and unread["no_findings"] is False
-
-
-def test_the_bom_check_picks_no_number_and_names_a_maker_number_conflict(project, tools) -> None:
-    _set(tools, project, "R20", {"JLC": "C25804", "LCSC Part": "C4172", "MPN": "AAA-1", "Mfr. Part #": "BBB-2"})
-    result = bom_lcsc.check_bom(str(project))
-    line = next(ln for ln in result["lines"] if ln["reference"] == "R20")
-    assert line["lcsc"] is None and line["lcsc_status"] == "conflict" and line["severity"] == "error"
-    assert {"lcsc_conflict", "mpn_conflict"} <= {f["code"] for f in line["findings"] if f["severity"] == "error"}
 
 
 def test_a_write_leads_with_the_other_field_and_changes_only_what_was_asked(project, tools) -> None:
@@ -284,23 +246,6 @@ def test_add_symbols_says_it_for_the_part_it_places(project, tools) -> None:
         "LCSC": "C1", "LCSC Part": "C2"}}])
     assert done["status"] == "ok" and next(iter(done)) == "order_field_warning", done
     assert [r["reference"] for r in done["order_field_disagreements"]] == ["R900"]
-
-
-def test_alias_variants_say_whether_values_agree_and_list_those_parts_first(project, tools) -> None:
-    _set(tools, project, "R10", {"LCSC Part": "C1", "LCSC": "C1"})
-    _set(tools, project, "R20", {"LCSC Part": "C1", "LCSC": "C2"})
-    group = tools["get_properties"](str(project))["alias_variants"][0]
-    assert group["values_agree"] is False and [d["reference"] for d in group["disagreeing"]] == ["R20"]
-    assert group["names"]["LCSC Part"] == ["R20", "R10"] and group["fix"]["tool"] == "set_properties"
-
-
-def test_check_project_and_erc_count_the_parts(project, tools) -> None:
-    assert tools["check_project"](str(project), checks=["erc"])["parts_with_disagreeing_order_numbers"] == 0
-    _set(tools, project, "R20", {"LCSC Part": "C1", "LCSC": "C2"})
-    result = tools["check_project"](str(project), checks=["erc"])
-    assert result["parts_with_disagreeing_order_numbers"] == 1 and result["no_findings"] is False
-    counted = field_check.order_counts({}, str(project.parent / "mcu.kicad_sch"))
-    assert counted["parts_with_disagreeing_order_numbers"] == 1
 
 
 def test_renaming_a_field_into_the_group_says_it(project, tools) -> None:

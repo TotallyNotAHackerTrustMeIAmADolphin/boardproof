@@ -165,10 +165,10 @@ def _props(symbol: Any) -> dict[str, str]:
 
 # The names of the LCSC part number field, the project's own first (issues 407 and 460 item 16). One list: the alias finder
 # below and the BOM check (bom_lcsc.LCSC_FIELDS) both read it.
-LCSC_ALIASES = ("LCSC", "LCSC Part", "LCSC Part #", "LCSC#", "JLCPCB Part", "JLCPCB Part #", "LCSC_PN", "JLC", "JLCPCB")
+LCSC_ALIASES = ("LCSC", "LCSC Part", "LCSC Part #", "LCSC#", "JLCPCB Part", "JLCPCB Part #")
 
 # The names of the manufacturer part number field; bom_lcsc.MPN_FIELDS reads them too (issue 548).
-MPN_ALIASES = ("MPN", "Mfr. Part #", "Manufacturer_Part_Number", "Manufacturer Part Number", "MFR_PN", "Manufacturer_PN", "PN")
+MPN_ALIASES = ("MPN", "Mfr. Part #", "Manufacturer_Part_Number")
 
 ALIAS_GROUPS = (  # issue 407: names that mean one field; the first is the one the project uses
     LCSC_ALIASES,
@@ -180,7 +180,10 @@ ALIAS_GROUPS = (  # issue 407: names that mean one field; the first is the one t
 # Issue 930: the fields a part is ordered by. Two of one group with different values name two parts, and nothing may pick one.
 # "Supplier Part" is generic: it counts only with a C<digits> value or with Supplier = LCSC, else it is another supplier's number.
 ORDER_NUMBER, MAKER_NUMBER = "order number", "maker number"
-ORDER_GROUPS = ((ORDER_NUMBER, (*LCSC_ALIASES, "Supplier Part")), (MAKER_NUMBER, MPN_ALIASES))
+# The names the export orders by and the notices compare: wider than the alias groups above.
+ORDER_NUMBER_NAMES = (*LCSC_ALIASES, "LCSC_PN", "JLC", "JLCPCB")
+MAKER_NUMBER_NAMES = (*MPN_ALIASES, "Manufacturer Part Number", "MFR_PN", "Manufacturer_PN", "PN")
+ORDER_GROUPS = ((ORDER_NUMBER, (*ORDER_NUMBER_NAMES, "Supplier Part")), (MAKER_NUMBER, MAKER_NUMBER_NAMES))
 _LCSC_NUMBER = re.compile(r"C[0-9]+")
 
 
@@ -342,21 +345,6 @@ def notice_after_write(result: dict[str, Any], sch_path: str, root_sch: str | No
     return {**notice, **result}
 
 
-def order_counts(result: dict[str, Any], sch_path: str, root_sch: str | None = None) -> dict[str, Any]:
-    """``result`` of a project check with the number of parts whose order-number or maker-number fields disagree (issue 930),
-    and which. null, never 0, with the reason when none was found and not every sheet was read."""
-    rows, unread = parts_of_project(sch_path, root_sch)
-    found = disagreement_rows(parts_by_reference(rows))
-    out: dict[str, Any] = {"parts_with_disagreeing_order_numbers": len({r["reference"] for r in found}) if found or not unread else None}
-    if found:
-        out["order_field_disagreements"] = found
-    if "no_findings" in result and (found or unread):
-        out["no_findings"] = False
-    if unread:
-        out["order_field_check_incomplete"] = f"not every order-number field was compared: {unread}"
-    return {**result, **out}
-
-
 def board_notice(result: dict[str, Any], pcb_path: str) -> dict[str, Any]:
     """``result`` of a tool that wrote footprint fields into ``pcb_path``, led by the parts of that board whose fields disagree."""
     try:
@@ -392,37 +380,14 @@ def variant_notice(result: dict[str, Any], variants: list[dict], scan: dict[str,
 
 
 def _alias_variants(used: list[tuple[str, dict[str, str]]]) -> list[dict[str, Any]]:
-    """One finding per known alias group in which some part uses a name other than the group's first or holds two values.
-    The parts whose values differ are listed first, and the groups that have such parts (issue 930)."""
-    # unannotated symbols are no units of one part: each stands alone, under its own "R?"
-    used = [(f"{ref} #{i}" if ref.endswith("?") else ref, props) for i, (ref, props) in enumerate(used)]
-    parts: dict[str, list[dict[str, str]]] = {}
-    for ref, props in used:
-        parts.setdefault(ref, []).append(props)
-    rows = disagreement_rows(parts)
+    """One finding per known alias group in which some part uses a name other than the group's first, with the references per name."""
     found = []
     for group in ALIAS_GROUPS:
-        folded = {n.casefold(): n for n in group}
-        held: dict[str, set[str]] = {}
-        for ref, props in used:
-            for name in props:
-                if name.casefold() in folded:
-                    held.setdefault(folded.get(name.casefold()) if name in group else name, set()).add(ref)
-        kind = ORDER_NUMBER if group is LCSC_ALIASES else MAKER_NUMBER if group is MPN_ALIASES else None
-        differ = [{"reference": r["reference"].partition(" #")[0], "fields": r["fields"]} for r in rows if r["group"] == kind]
-        if not differ:  # as before issue 930: the group's own spellings only
-            held = {name: refs for name, refs in held.items() if name in group}
-            if all(name == group[0] for name in held):
-                continue
-        bad = {r["reference"] for r in rows if r["group"] == kind}
-        order = [n.casefold() for n in group]
-        names = {name: list(dict.fromkeys(r.partition(" #")[0] for r in sorted(held[name], key=lambda r: (r not in bad, r))))
-                 for name in sorted(held, key=lambda n: order.index(n.casefold()))}
-        agree = {} if kind is None else {"values_agree": not differ, "disagreeing": differ}
-        found.append({**agree, "group": list(group), "names": names,
-                      "fix": {"tool": "set_properties" if differ else "propose_rename_property", "new_name": group[0],
-                              "old_names": [n for n in names if n != group[0]]}})
-    found.sort(key=lambda g: g.get("values_agree", True))
+        names = {name: sorted({ref for ref, props in used if name in props}) for name in group}
+        names = {name: refs for name, refs in names.items() if refs}
+        if any(name != group[0] for name in names):
+            found.append({"group": list(group), "names": names, "fix": {"tool": "propose_rename_property", "new_name": group[0],
+                                                                         "old_names": [n for n in names if n != group[0]]}})
     return found
 
 

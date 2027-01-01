@@ -1097,17 +1097,12 @@ def build(mcp: MCPServer) -> list[str]:
         leaves off itself. A report or project file that cannot be read makes status incomplete, with
         `incomplete_reasons`. `excluded_count` counts the findings the user excluded, listed and marked excluded.
 
-        parts_with_disagreeing_order_numbers counts the parts of the project whose order-number or maker-number fields
-        differ or hold a brace (order_field_disagreements lists them).
-
         readability: a warning beside the ERC result, never part of it, on whether a person can read this sheet and those below
         it: verdict (findings, no_findings, incomplete), counts per finding and the worst places, from check_schematic_readability
         (schematic toolset). Findings there stand whatever ERC counts.
 
         kicad-cli runs on the project's own file, so it can write <name>.kicad_prl (KiCad's local view settings) beside it.
         """
-        from boardproof import field_check
-
         path = Path(sch_path)
         if not path.is_file():
             return _incomplete(f"file not found: {sch_path}")
@@ -1134,7 +1129,6 @@ def build(mcp: MCPServer) -> list[str]:
         out["groups"] = grouping.pop("groups")
         out["grouping"] = grouping
         out["readability"] = schematic_readability.readability_note(path)
-        out = field_check.order_counts(out, str(path))
         return list_answer.answer("sch_run_erc", out, project=path.resolve().parent, detail=detail is True)
 
     def pcb_check_collisions(
@@ -1747,7 +1741,7 @@ def build(mcp: MCPServer) -> list[str]:
         net only supplies a voltage for a limit against another pin, and its pins are not listed.
         limits: [{"order_number": "C123", "pins": ["8"], "max_v": 100, "min_v": -1, "against": "ground", "kind": "continuous", "source":
         "document, page"}]. reference ("U1") or order_number: every part with that value in one of the fields LCSC, LCSC Part, LCSC Part #, LCSC#, JLCPCB Part,
-        JLCPCB Part #, LCSC_PN, JLC, JLCPCB, Supplier Part, MPN, Mfr. Part #, Manufacturer_Part_Number, Manufacturer Part Number, MFR_PN, Manufacturer_PN, PN or Part (any case); order_number_parts lists
+        JLCPCB Part #, Supplier Part, MPN, Mfr. Part #, Manufacturer_Part_Number, Manufacturer Part Number or Part (any case); order_number_parts lists
         the parts it matched with value, footprint and every such field, so look there for one that is another part. pins are numbers, not names; max_v, min_v or both. against: "ground" is your 0 V, not the part's ground pin; else the number of the pin of the same part that the
         datasheet measures against (a bootstrap supply against the switch node). kind: continuous (an absolute maximum without a time) or
         pulse (allowed for a stated time only). Give every limit of a pin: one that is missing beside another is not noticed.

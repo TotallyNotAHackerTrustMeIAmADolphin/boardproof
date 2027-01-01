@@ -157,10 +157,7 @@ def check_project(sch_path: str, root_sch: str | None, checks: Any, connectivity
         except SheetAuthoringError as exc:
             return sheet_authoring.refusal(exc)
         library_problems = _copy_project_libraries(tree.project_dir, Path(scratch))
-        from boardproof import field_check
-
-        checked = _check_tree(wanted, root_file, scratch_root, project, connectivity, library_problems, detail, board)
-        return field_check.order_counts(checked, str(root_file))
+        return _check_tree(wanted, root_file, scratch_root, project, connectivity, library_problems, detail, board)
 
 
 _LIB_TABLES = ("sym-lib-table", "fp-lib-table")

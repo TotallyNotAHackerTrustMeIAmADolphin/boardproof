@@ -5527,11 +5527,9 @@ def build(mcp: MCPServer) -> list[str]:
         not populate), plus no_lib_id (a symbol node without a library id). placed_symbols = checked + all skipped. include: a list drawn from dnp and off_board;
         a dnp symbol is in the netlist, an off_board symbol is not in the netlist (kicad-cli leaves out parts marked off board);
         both are checked on request only, each entry then carries flags, and neither is skipped. To repair a gap use set_properties; no_gaps is not a verdict on the board.
-        alias_variants: one entry per known group of names for one field (LCSC, LCSC Part, LCSC Part #, LCSC#, JLCPCB Part, JLCPCB Part #, LCSC_PN, JLC, JLCPCB;
-        MPN, Mfr. Part #, Manufacturer_Part_Number, Manufacturer Part Number, MFR_PN, Manufacturer_PN, PN; Manufacturer, MFR) in which a checked symbol uses a name other
-        than the first or holds two values, with names ({name: references}) and the fix. For order-number and maker-number
-        names values_agree says whether every part's values agree (case and spaces aside); disagreeing lists the parts where
-        they do not (reference, fields), which come first, and the fix is then set_properties, not a rename.
+        alias_variants: one entry per known group of names for one field (LCSC, LCSC Part, LCSC Part #, LCSC#, JLCPCB Part, JLCPCB Part #;
+        MPN, Mfr. Part #, Manufacturer_Part_Number; Manufacturer, MFR) in which a checked symbol uses a name other
+        than the first, with names ({name: references}) and the fix (propose_rename_property).
         """
         from boardproof import field_check
 
@@ -5573,11 +5571,9 @@ def build(mcp: MCPServer) -> list[str]:
         number of units decide (unit 1's value loses in some orders even when every unit is filled, and also when unit 1 is
         empty or not placed). Totals: placed_symbols, returned, absent_count, and
         not_found (the references and uuids that matched no symbol) with all_found.
-        alias_variants: one entry per known group of names for one field (LCSC, LCSC Part, LCSC Part #, LCSC#, JLCPCB Part, JLCPCB Part #, LCSC_PN, JLC, JLCPCB;
-        MPN, Mfr. Part #, Manufacturer_Part_Number, Manufacturer Part Number, MFR_PN, Manufacturer_PN, PN; Manufacturer, MFR) in which a returned symbol uses a name other
-        than the first or holds two values, with names ({name: references}) and the fix. For order-number and maker-number
-        names values_agree says whether every part's values agree (case and spaces aside); disagreeing lists the parts where
-        they do not (reference, fields), which come first, and the fix is then set_properties, not a rename.
+        alias_variants: one entry per known group of names for one field (LCSC, LCSC Part, LCSC Part #, LCSC#, JLCPCB Part, JLCPCB Part #;
+        MPN, Mfr. Part #, Manufacturer_Part_Number; Manufacturer, MFR) in which a returned symbol uses a name other
+        than the first, with names ({name: references}) and the fix (propose_rename_property).
 
         A selection list must be non-empty and hold distinct strings, and a property name must have no white
         space at the ends (invalid_spec). Other refusals: file_not_found, parent_not_in_tree, root_not_found, and a
@@ -6054,9 +6050,7 @@ def build(mcp: MCPServer) -> list[str]:
         incomplete tree) while the ERC part is still run and reported. A finding that cannot be attributed
         to one sheet file (a base name shared by two files) is listed under connectivity_unattributed and an
         ERC sheet that matches no sheet file under erc_unmapped, both counted in totals; a sheet use that the
-        ERC report lacks is marked reported false (erc_unreported_paths). parts_with_disagreeing_order_numbers counts the parts whose order-number or maker-number
-        fields differ or hold a brace (order_field_disagreements lists them; null with order_field_check_incomplete: not all were read).
-        no_findings is true only when
+        ERC report lacks is marked reported false (erc_unreported_paths). no_findings is true only when
         covered is true, both checks ran (checks omitted) and nothing was found; covered true means every sheet loaded and every requested check ran, and an ERC run that failed never gives no_findings.
 
         Out-of-page note (issue 198, always, whatever checks asks for, read from the sheet files): every sheet entry has
