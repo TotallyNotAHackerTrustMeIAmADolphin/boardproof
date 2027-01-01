@@ -510,7 +510,7 @@ def narrower_than_required(before_pcb: str | Path, after_pcb: str | Path) -> lis
     found: dict[tuple, dict] = {}
     for item in items:
         key = tuple(item[k] for k in ("net", "kind", "dimension", "required_mm", "required_from"))
-        entry = found.setdefault(key, {**dict(zip(("net", "kind", "dimension", "required_mm", "required_from"), key)),
+        entry = found.setdefault(key, {**dict(zip(("net", "kind", "dimension", "required_mm", "required_from"), key, strict=True)),
                                        "narrowest_mm": item["delivered_mm"], "count": 0})
         entry["narrowest_mm"] = min(entry["narrowest_mm"], item["delivered_mm"])
         entry["count"] += 1

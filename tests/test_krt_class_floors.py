@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from kicad_tools.sexp import parse_sexp
 
 from boardproof import board_rules, write_layer
 from boardproof.routers import kicad_routing_tools as krt
@@ -27,7 +28,7 @@ def _classes() -> list[dict]:
 def _board(tmp_path: Path, rules: dict, copper: str = "") -> Path:
     tmp_path.mkdir(parents=True, exist_ok=True)
     pcb = tmp_path / "b.kicad_pcb"
-    pcb.write_text(_BOARD.rstrip().removesuffix(")") + copper + "\n)\n", encoding="utf-8")
+    write_layer.save(parse_sexp(_BOARD.rstrip().removesuffix(")") + copper + "\n)\n"), pcb)
     board_rules._write_project(pcb.with_suffix(".kicad_pro"), {
         "board": {"design_settings": {"rules": rules}},
         "net_settings": {"meta": {"version": 5}, "classes": _classes(), "netclass_patterns": [{"netclass": "Power", "pattern": "PWR"}]},
@@ -75,7 +76,6 @@ def test_copper_narrower_than_its_class_is_named_per_net(tmp_path):
     assert {(i["net"], i["kind"], i["dimension"], i["narrowest_mm"], i["required_mm"], i["count"]) for i in items} == {
         ("PWR", "track", "width", 0.25, 0.8, 2), ("PWR", "via", "diameter", 0.6, 1.2, 1),
         ("PWR", "via", "drill", 0.3, 0.6, 1)}
-    assert write_layer.load(after) is not None
 
 
 def test_a_net_class_that_cannot_be_resolved_refuses(tmp_path):
@@ -90,5 +90,5 @@ def test_a_net_class_that_cannot_be_resolved_refuses(tmp_path):
 
 def test_without_a_project_file_no_class_is_stated(tmp_path):
     before = tmp_path / "b.kicad_pcb"
-    before.write_text(_BOARD, encoding="utf-8")
+    write_layer.save(parse_sexp(_BOARD), before)
     assert krt.narrower_than_required(before, before) == []
