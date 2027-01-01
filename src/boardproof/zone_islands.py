@@ -64,7 +64,7 @@ NO_ROOM = "no point inside the area keeps clearance on every copper layer with s
 CROWDED = "its via point is too close to another proposed via"
 MAX_PICKS = 2000  # the deepest points of an area that ``pick`` is asked about
 NOT_CLEAR = ("no point of the area with same-net copper on another layer under it keeps the board's clearances (copper, holes, "
-             f"board edge and rule areas), the {MAX_PICKS} deepest looked at")
+             f"board edge and rule areas that forbid vias), the {MAX_PICKS} deepest looked at")
 
 
 def _error(reason: str, **extra: Any) -> dict:

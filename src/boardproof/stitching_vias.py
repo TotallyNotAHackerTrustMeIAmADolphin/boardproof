@@ -87,7 +87,7 @@ SIZE_SENTENCE = (
     "The via of a net is 0.6 mm with a 0.3 mm drill, or, where the board's minimum via diameter, hole size or annular width or a "
     "custom rule of its .kicad_dru asks otherwise, a size that keeps them all (a rule whose condition is not read is "
     "kept both ways). The point is the deepest one of the area whose via also keeps the board's clearances (min_clearance, net "
-    "classes and custom rules, holes, board edge, rule areas). Where the limits leave no size, the net's areas have no via and the reason names the limits (status incomplete "
+    "classes and custom rules, holes, board edge, rule areas that forbid vias). Where the limits leave no size, the net's areas have no via and the reason names the limits (status incomplete "
     "when that leaves nothing to propose); custom rules that are not read make it incomplete too."
 )
 
@@ -175,9 +175,19 @@ def _size_of(src: Path) -> Any:
 _PICK_CHUNK = 128
 
 
+def _as_drc(board: Any) -> None:
+    """A hole to hole or edge minimum of the custom rules counts in ``_Board`` whatever its condition, which can refuse more than the
+    DRC of the confirm. Here only a rule without a condition counts; a conditioned one is left to that DRC."""
+    for name, key, kind in (("hole_to_hole", "min_hole_to_hole", "hole_to_hole"), ("edge", "min_copper_edge_clearance", "edge_clearance")):
+        stated = [c.min_mm for r in board.rules.rules if not r.condition and not r.layer and r.severity not in ("ignore", "warning")
+                  for c in r.constraints if c.kind == kind and c.min_mm is not None]
+        setattr(board, name, stated[-1] if stated else board._limit(key, kind, custom=False))
+
+
 def _picker(src: Path) -> Any:
-    """``pick`` of ``find_cut_off_zone_areas``: the first point whose via keeps every clearance the board asks for
-    (``testpoint_placement._Board.copper_blocked``, as the via moves of issue 901), which then counts as copper of the board."""
+    """``pick`` of ``find_cut_off_zone_areas``: the first point whose via keeps what the confirm's DRC asks of it
+    (``testpoint_placement._Board.copper_blocked``, rule areas that forbid vias, ``_as_drc``; copper of the via's own net is no obstacle, its
+    holes are), which then counts as copper of the board."""
     import numpy as np
 
     from boardproof import pad_stitching_vias, testpoint_placement  # here: both import this module
@@ -186,12 +196,13 @@ def _picker(src: Path) -> Any:
 
     def pick(net: str, points: list[tuple[float, float]], size: float, drill: float) -> int | None:
         if not boards:
-            boards.append(testpoint_placement._Board(src, write_layer.load(src), courtyards=False, need_outline=False))
+            boards.append(testpoint_placement._Board(src, write_layer.load(src), courtyards=False, need_outline=False, areas_against="vias"))
+            _as_drc(boards[0])
         board = boards[0]
         via = pad_stitching_vias._via_item(f"proposed via {len(board.items)}", {"net": net, "x": 0.0, "y": 0.0, "size": size, "drill": drill}, board.layers)
         for start in range(0, len(points), _PICK_CHUNK):
             some = np.array(points[start: start + _PICK_CHUNK])
-            free = np.nonzero(~board.copper_blocked(via, some, set())[0])[0]
+            free = np.nonzero(~board.copper_blocked(via, some, set(), same_net=False)[0])[0]
             if free.size:
                 x, y = points[start + int(free[0])]
                 placed = pad_stitching_vias._via_item(via.uuid, {"net": net, "x": x, "y": y, "size": size, "drill": drill}, board.layers)
@@ -240,7 +251,7 @@ def propose_stitching_vias(
     try:
         found = zone_islands.find_cut_off_zone_areas(src, nets, min_area_mm2, size_of=noted, pick=_picker(src))
     except Exception as exc:  # noqa: BLE001 - a clearance the board asks for is not known
-        return {"status": "incomplete", "revision_token": None, "reason": f"the clearance a via needs on this board is not known: {exc}"}
+        return {"status": "incomplete", "revision_token": None, "reason": f"the vias could not be judged on this board: {exc}"}
     if found["status"] == "error":
         return found
     vias = _vias(found)
