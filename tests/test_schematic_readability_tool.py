@@ -1,0 +1,106 @@
+"""The readability check as a tool, its two warnings and the ERC pointer (GitHub issue 923).
+
+The warnings are judged on a sheet model built in memory, their wiring being the point; the tool
+and the command line run on checked-in sheets. Nothing here writes a KiCad file.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from mcp.server.mcpserver import MCPServer
+
+from boardproof import kicad_cli, write_layer
+from boardproof import schematic_readability as sr
+from boardproof.toolsets import verification
+from tests.test_schematic_readability import SIMPLE_LED, clean_sheet, prop, symbol
+from tests.test_verification_toolset import SCH_FIXTURE
+
+RUNG1 = Path(__file__).parents[1] / "evals" / "rung1" / "project" / "rung1_usbc_attiny1616.kicad_sch"
+
+
+def _pairs(count: int, *, wired: int = 0, gap: float = 20.0, name: str = "N{}") -> sr._Sheet:
+    """``count`` pairs of one-pin parts ``gap`` apart: the first ``wired`` joined by a wire, the rest by a stub and a label."""
+    sheet = sr._Sheet(name="s")
+    for i in range(count):
+        a, b = (10.0, 10.0 * i), (10.0 + gap, 10.0 * i)
+        sheet.pins += [(f"R{2 * i}", "1", a, False), (f"R{2 * i + 1}", "1", b, False)]
+        sheet.owners += [2 * i, 2 * i + 1]
+        if i < wired:
+            sheet.wires.append((a, b))
+            continue
+        for end, stub in ((a, (a[0] + 2.54, a[1])), (b, (b[0] - 2.54, b[1]))):
+            sheet.wires.append((end, stub))
+            sheet.names.append((name.format(i), stub))
+    return sheet
+
+
+def test_a_sheet_wired_only_with_labels_is_warned() -> None:
+    found, figures = sr._label_wiring(_pairs(5))
+    assert figures == {"connected_pins": 10, "pins_by_label": 10, "near_pins_by_label": 10}
+    assert [v.rule for v in found] == ["label_only_wiring"] and "10 of 10" in found[0].message
+
+
+@pytest.mark.parametrize("sheet", [
+    _pairs(5, wired=5),  # wired
+    _pairs(5, gap=60.0),  # labels between far blocks
+    _pairs(5, name="GND"),  # supplies
+    _pairs(4),  # too few pins to judge
+    _pairs(10, wired=3),  # under the share by label
+], ids=["wired", "far", "supply", "few", "mostly-wired"])
+def test_labels_that_the_goal_allows_are_not_warned(sheet: sr._Sheet) -> None:
+    assert sr._label_wiring(sheet)[0] == []
+
+
+def test_a_large_mostly_empty_page_is_warned_and_a4_is_not() -> None:
+    root = clean_sheet()
+    assert sr.check_sheet(root, name="a4").warnings == ()
+    write_layer.set_string(root.find("paper"), 0, "A1")
+    report = sr.check_sheet(root, name="a1")
+    assert [v.rule for v in report.warnings] == ["poor_page_use"] and report.passed
+
+
+def test_the_tool_reports_the_label_only_drawing_and_writes_nothing() -> None:
+    before = RUNG1.read_bytes()
+    out = sr.check_schematic_readability(str(RUNG1))
+    assert out["status"] == "ok" and out["passed"] is False and out["warning_counts"]["label_only_wiring"] == 1
+    assert out["sheets"][0]["pins_by_label"] == 10 and RUNG1.read_bytes() == before
+
+
+@pytest.mark.parametrize("edit", [
+    lambda root: root.find("wire").__setattr__("name", "text_box"),
+    lambda root: root.find("wire").__setattr__("name", "something_new"),
+    lambda root: write_layer.set_string(prop(symbol(root, "R1"), "Value"), 1, "${VALUE}"),
+], ids=["text_box", "unknown-item", "text-variable"])
+def test_what_is_not_compared_never_passes(edit) -> None:
+    root = clean_sheet()
+    edit(root)
+    report = sr.check_sheet(root, name="s")
+    assert report.not_measured and not report.passed
+
+
+def test_an_unreadable_sheet_is_incomplete_not_clean(tmp_path: Path) -> None:
+    sheet = tmp_path / "bad.kicad_sch"
+    sheet.write_bytes(SIMPLE_LED.read_bytes()[:-40])  # a truncated file: no edit of its content
+    out = sr.check_schematic_readability(str(sheet))
+    assert out.get("passed") is not True and out["ok"] is False
+    assert sr.check_schematic_readability(str(tmp_path / "gone.kicad_sch"))["ok"] is False
+
+
+def test_the_command_line_exits_non_zero_for_a_named_file_that_fails(capsys, tmp_path: Path) -> None:
+    assert sr.main([str(SIMPLE_LED)]) == 1  # its diagonal wire
+    assert sr.main([str(tmp_path)]) == 1  # a directory with no project: nothing was graded
+    assert "FAIL" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("severity", "named"), [("warning", True), ("error", False)])
+def test_erc_without_errors_names_the_readability_check(monkeypatch, severity: str, named: bool) -> None:
+    raw = {"sheets": [{"path": "/", "violations": [
+        {"type": "x", "severity": severity, "description": "d", "items": [], "pos": {"x": 0, "y": 0}}]}]}
+    monkeypatch.setattr(kicad_cli, "run_erc", lambda path: raw)
+    server = MCPServer("t")
+    verification.build(server)
+    tool = server._tool_manager.get_tool("sch_run_erc").fn
+    out = tool(str(SCH_FIXTURE))
+    assert ("check_schematic_readability" in out.get("next_check", "")) is named

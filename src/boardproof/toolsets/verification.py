@@ -1079,6 +1079,8 @@ def build(mcp: MCPServer) -> list[str]:
         leaves off itself. A report or project file that cannot be read makes status incomplete, with
         `incomplete_reasons`. `excluded_count` counts the findings the user excluded, listed and marked excluded.
 
+        With no error left, next_check names check_schematic_readability: ERC does not judge whether a person can read the sheet.
+
         kicad-cli runs on the project's own file, so it can write <name>.kicad_prl (KiCad's local view settings) beside it.
         """
         path = Path(sch_path)
@@ -1104,6 +1106,8 @@ def build(mcp: MCPServer) -> list[str]:
         out["sheet_check"] = check
         out["groups"] = grouping.pop("groups")
         out["grouping"] = grouping
+        if not any(v.get("severity") == "error" and not v.get("excluded") for v in out["violations"]):
+            out["next_check"] = "No ERC error is not done: run check_schematic_readability (schematic toolset) to see if a person can read it."
         return list_answer.answer("sch_run_erc", out, project=path.resolve().parent, detail=detail is True)
 
     def pcb_check_collisions(

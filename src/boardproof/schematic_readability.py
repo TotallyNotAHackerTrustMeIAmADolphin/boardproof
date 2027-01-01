@@ -21,11 +21,12 @@ The rules (``RULES``), each reported per offender with its sheet, a position and
     text lies inside the body of another symbol. Text boxes are *estimates*: width is
     the sum of a per-character advance measured from the drawn text (``_ADVANCE``, issue 225, kicad-cli
     10.0.7 svg ``textLength``; markup such as ``{slash}`` and ``~{x}`` is resolved first, see
-    ``_text_width``), height is ``size`` per line, and the Footprint, Datasheet and Description properties are not graded; a pair is
+    ``_text_width``), height is ``size`` per line (every visible property, also Footprint, Datasheet and Description; a symbol's property is boxed as
+    KiCad draws it on a turned or mirrored symbol, ``sheet_property_arrange.drawn_box``, as ``find_overlaps`` does); a pair is
     reported only when the boxes overlap by more than ``TEXT_OVERLAP_MM`` in both axes, so a
     near miss is not reported. Since issue 225 the width is the drawn width instead of the earlier flat 0.6 of the size per
     character, which was shorter than the drawn text and kept this check quiet: it now reports the pairs that really
-    collide in the render and more of them (see the demo counts in docs/ARCHITECTURE.md).
+    collide in the render and more of them.
 ``wire_not_orthogonal``
     A wire is neither horizontal nor vertical.
 ``wire_off_grid``
@@ -44,13 +45,25 @@ The rules (``RULES``), each reported per offender with its sheet, a position and
     A symbol carries a simulation model name (``Sim.Name`` or ``Spice_Model``) that is shown
     neither by that property nor by a visible Value with the same text.
 
-Whether a sheet "passes" is only: no violation. The numbers are a baseline, not a target
-(``docs/TESTING.md`` and the ticket): run ``python -P -m boardproof.schematic_readability <root>`` to
-print them for a project or a directory of projects.
+Two further findings are warnings (``WARNING_RULES``, issue 923): they never change ``passed``.
+
+``label_only_wiring``
+    A "connected pin" is a pin of a part (not a power symbol, not on a supply net) that a wire or a label name joins to a pin of
+    another part on the same sheet. It is "by label" when no wire does, and "near" when such a pin is at most
+    ``LABEL_NEAR_MM`` away (Manhattan; the file holds no blocks, so distance stands for "the same block"). The sheet is warned
+    with at least ``LABEL_MIN_PINS`` connected pins, ``LABEL_SHARE`` of them by label and ``LABEL_NEAR_SHARE`` of them near.
+``poor_page_use``
+    The page is larger than A4 and the box around symbols, sheet symbols, wires, labels and texts is under
+    ``PAGE_SHARE`` of the page.
+
+The limits were set on KiCad's demo sheets and this repository's schematics (numbers in issue 923). ``passed`` is: no
+violation, and nothing the checker could not read or does not compare (``not_measured``). Run
+``python -P -m boardproof.schematic_readability <root.kicad_sch | directory>``; the tool is ``check_schematic_readability``.
 """
 from __future__ import annotations
 
 import math
+import re
 import sys
 from collections import Counter
 from collections.abc import Iterable, Sequence
@@ -70,6 +83,21 @@ RULES = (
     "value_not_visible",
     "model_name_not_visible",
 )
+
+WARNING_RULES = ("label_only_wiring", "poor_page_use")
+LABEL_NEAR_MM = 50.8
+LABEL_MIN_PINS = 10
+LABEL_SHARE = 0.8
+LABEL_NEAR_SHARE = 0.4
+PAGE_SHARE = 0.10
+NOT_CHECKED = (
+    "pin names and numbers, texts inside a library symbol and sheet pin names (find_overlaps reads pin texts)",
+    "graphic lines and shapes, buses and no-connect markers",
+    "whether a block follows its data sheet, signal flow, supply on top and ground at the bottom: look at a render",
+    "text boxes are estimates: a near miss is not reported",
+)
+# drawn items with a text or a picture that no rule compares: a sheet that holds one is not measured whole
+_NOT_COMPARED_NODES = ("image", "text_box", "table", "rule_area", "netclass_flag", "directive_label")
 
 DEFAULT_GRID_MM = 1.27
 DEFAULT_LONG_NET_MM = 50.8
@@ -106,7 +134,6 @@ _DEFAULT_ADVANCE = 1.0
 _ESCAPES = {"{slash}": "/", "{dblquote}": "\"", "{quote}": "'", "{lt}": "<", "{gt}": ">", "{backslash}": "\\", "{bar}": "|",
             "{comma}": ",", "{colon}": ":", "{brace}": "{", "{dollar}": "$", "{space}": " ", "{tab}": "\t"}
 _SCRIPT_SCALE = 0.8
-_QUIET_PROPERTIES = ("Footprint", "Datasheet", "Description")  # shown rarely and tiny: not graded
 _MODEL_NAME_PROPERTIES = ("Sim.Name", "Spice_Model")
 
 
@@ -138,10 +165,13 @@ class SheetReport:
     violations: tuple[Violation, ...]
     symbols: int
     wires: int
+    warnings: tuple[Violation, ...] = ()
+    not_measured: tuple[str, ...] = ()  # why the sheet is not judged whole
+    measured: dict[str, Any] = field(default_factory=dict)  # the figures behind the two warnings
 
     @property
     def passed(self) -> bool:
-        return not self.violations
+        return not self.violations and not self.not_measured
 
     def by_rule(self) -> dict[str, int]:
         counts = Counter(v.rule for v in self.violations)
@@ -155,6 +185,9 @@ class SheetReport:
             "wires": self.wires,
             "by_rule": self.by_rule(),
             "violations": [v.as_dict() for v in self.violations],
+            "warnings": [v.as_dict() for v in self.warnings],
+            "not_measured": list(self.not_measured),
+            "measured": self.measured,
         }
 
 
@@ -509,6 +542,10 @@ class _Sheet:
     junctions: list[Point] = field(default_factory=list)
     value_problems: list[Violation] = field(default_factory=list)
     model_problems: list[Violation] = field(default_factory=list)
+    owners: list[int] = field(default_factory=list)  # per pin: which placed symbol or sheet symbol holds it
+    names: list[tuple[str, Point]] = field(default_factory=list)  # label text and anchor
+    bus_entries: list[Point] = field(default_factory=list)
+    gaps: list[str] = field(default_factory=list)
 
 
 def _properties(symbol: Any) -> dict[str, Any]:
@@ -533,6 +570,8 @@ def _prop_text(prop: Any) -> str:
 def _read_sheet(root: Any, name: str) -> _Sheet:
     if getattr(root, "name", None) != "kicad_sch":
         raise ReadabilityError(f"not a kicad_sch root: {getattr(root, 'name', root)!r}")
+    from boardproof.sheet_property_arrange import drawn_box
+
     sheet = _Sheet(name=name)
     libs: dict[str, Any] = {}
     lib_node = root.find("lib_symbols")
@@ -561,16 +600,16 @@ def _read_sheet(root: Any, name: str) -> _Sheet:
         power = shape.power or lib_id.startswith("power:") or ref.startswith("#")
         box = _bbox(_place(p, (at[0], at[1]), at[2], mirror) for p in shape.graphics)
         sheet.bodies.append(_Body(ref, lib_id, box, (at[0], at[1]), power))
+        if box is None and not power:
+            sheet.gaps.append(f"{where}: its library symbol draws nothing that can be compared")
         for number, local in shape.pins:
             sheet.pins.append((ref, number, _place(local, (at[0], at[1]), at[2], mirror), power))
+            sheet.owners.append(len(sheet.bodies) - 1)
         for pname, prop in props.items():
-            if pname in _QUIET_PROPERTIES or not _prop_visible(prop) or not _prop_text(prop).strip():
+            if not _prop_visible(prop) or not _prop_text(prop).strip():
                 continue
             p_at = _at(prop, f"{where} property {pname}")
-            effects = prop.find("effects")
-            h, v = _justify(effects)
-            sheet.texts.append(_Text("property", ref, _prop_text(prop),
-                                     _text_box(_prop_text(prop), p_at, _font_size(effects), h, v),
+            sheet.texts.append(_Text("property", ref, _prop_text(prop), drawn_box(symbol, prop, _prop_text(prop)),
                                      (p_at[0], p_at[1]), pname))
         if not power:
             _check_value(sheet, ref or lib_id, at, props)
@@ -594,6 +633,7 @@ def _read_sheet(root: Any, name: str) -> _Sheet:
             text = _str(label)
             l_at = _at(label, f"{tag} {text!r}")
             sheet.labels.append((l_at[0], l_at[1]))
+            sheet.names.append((text, (l_at[0], l_at[1])))
             effects = label.find("effects")
             h, v = _justify(effects)
             if tag == "label":
@@ -613,7 +653,34 @@ def _read_sheet(root: Any, name: str) -> _Sheet:
         sheet.texts.append(_Text("text", "", text,
                                  _text_box(text, f_at, _font_size(effects), "left" if h == "center" else h,
                                            "bottom" if v == "center" else v), (f_at[0], f_at[1]), "text"))
+    for entry in root.find_children("bus_entry"):
+        x, y, _ = _at(entry, "bus entry")
+        dx, dy = _pair(entry, "size", "bus entry")
+        sheet.bus_entries += [(x, y), (x + dx, y + dy)]
+    sheet.gaps += _gaps(root)
     return sheet
+
+
+def _gaps(root: Any) -> list[str]:
+    """What is drawn on the sheet and no rule can judge: unknown is never clean (issue 923)."""
+    from boardproof import sheet_overlaps as so
+
+    out: Counter[str] = Counter()
+    for node in root.children:
+        if node.is_atom or node.name in so._READ_OR_UNDRAWN or (node.name in so._LEFT_OUT and node.name not in _NOT_COMPARED_NODES):
+            continue
+        out[f"{node.name} is not compared"] += 1
+    for owner, prop in so._fields(root):
+        shown = _prop_visible(prop) and len(_atoms(prop)) > 1 and _prop_text(prop).strip()
+        if shown and owner.name not in ("symbol", "sheet"):
+            out[f"a visible field of a {owner.name} has no measured place"] += 1
+        elif shown and ("${" in _prop_text(prop) or _yes(prop, "show_name")):
+            out["a field is drawn with a text variable or its name, whose width is not known"] += 1
+    for tag in ("text", "label", "global_label", "hierarchical_label"):
+        for node in root.find_children(tag):
+            if "${" in _str(node):
+                out["a text holds a text variable, whose width is not known"] += 1
+    return [f"{reason} ({count})" for reason, count in sorted(out.items())]
 
 
 def _read_sheet_symbol(sheet: _Sheet, node: Any) -> None:
@@ -627,6 +694,7 @@ def _read_sheet_symbol(sheet: _Sheet, node: Any) -> None:
     for pin in node.find_children("pin"):
         p_at = _at(pin, f"sheet {name!r} pin")
         sheet.pins.append((name or "<sheet>", _str(pin), (p_at[0], p_at[1]), False))
+        sheet.owners.append(len(sheet.bodies) - 1)
     for pname, prop in props.items():
         if not _prop_visible(prop) or not _prop_text(prop).strip():
             continue
@@ -849,6 +917,86 @@ def _rule_unlabelled(sheet: _Sheet, long_net: float) -> list[Violation]:
     return out
 
 
+def _label_wiring(sheet: _Sheet) -> tuple[list[Violation], dict[str, Any]]:
+    """``label_only_wiring`` (module docstring)."""
+    from boardproof import sheet_style
+
+    supply = [re.compile(p, re.IGNORECASE) for p in sheet_style.DEFAULTS["power_patterns"]]
+    nets = _Nets(sheet)
+
+    def node(p: Point) -> Any:
+        wire = nets.wire_at(p)
+        return _key(p) if wire is None else wire
+
+    pins: dict[Any, dict[tuple[int, int, int], tuple[int, str, Point]]] = {}
+    supplied = {node(p) for p in sheet.bus_entries}
+    for (ref, _number, at, power), owner in zip(sheet.pins, sheet.owners, strict=True):
+        if not power:
+            pins.setdefault(node(at), {})[(owner, *_key(at))] = (owner, ref, at)
+        elif not ref.startswith("#FLG"):
+            supplied.add(node(at))
+    names: dict[Any, set[str]] = {}
+    for text, at in sheet.names:
+        names.setdefault(node(at), set()).add(text)
+        if any(p.search(text) or p.search(text.replace("/", "_")) for p in supply):
+            supplied.add(node(at))
+    named: dict[str, set[Any]] = {}
+    for net, texts in names.items():
+        for text in texts:
+            named.setdefault(text, set()).add(net)
+    total, by_label, near = 0, 0, []
+    for net, members in pins.items():
+        if net in supplied:
+            continue
+        for owner, ref, at in members.values():
+            if any(o != owner for o, _r, _a in members.values()):
+                total += 1
+                continue
+            partners = [a for text in names.get(net, ()) for other in named[text] - {net}
+                        for o, _r, a in pins.get(other, {}).values() if o != owner]
+            if not partners:
+                continue
+            total += 1
+            by_label += 1
+            if min(abs(a[0] - at[0]) + abs(a[1] - at[1]) for a in partners) <= LABEL_NEAR_MM:
+                near.append((ref, at))
+    figures = {"connected_pins": total, "pins_by_label": by_label, "near_pins_by_label": len(near)}
+    if total < LABEL_MIN_PINS or by_label < LABEL_SHARE * total or len(near) < LABEL_NEAR_SHARE * total:
+        return [], figures
+    refs = tuple(sorted({ref for ref, _at in near}))
+    return [Violation(
+        "label_only_wiring",
+        f"{by_label} of {total} connected pins are joined by a label and no wire, {len(near)} of them to a pin within "
+        f"{_fmt(LABEL_NEAR_MM)} mm ({', '.join(refs[:6])}{' ...' if len(refs) > 6 else ''}); draw real wires inside a block "
+        f"and keep labels for nets between blocks and for supplies",
+        sheet.name, min(at for _ref, at in near), refs)], figures
+
+
+def _page_use(sheet: _Sheet, root: Any) -> tuple[list[Violation], dict[str, Any], list[str]]:
+    """``poor_page_use`` (module docstring): warnings, figures, what could not be measured."""
+    from boardproof import sheet_extents
+
+    page = sheet_extents.page_size_mm(root)
+    if page is None:
+        return [], {}, ["the paper size cannot be read"]
+    points = [p for wire in sheet.wires for p in wire] + sheet.labels
+    for box in [b.box for b in sheet.bodies if b.box is not None] + [t.box for t in sheet.texts]:
+        points += [box[:2], box[2:]]
+    used = _bbox(points)
+    if used is None:
+        return [], {"page_mm": list(page)}, []
+    share = (used[2] - used[0]) * (used[3] - used[1]) / (page[0] * page[1])
+    figures = {"page_mm": list(page), "page_share": round(share, 3)}
+    a4 = sheet_extents.PAPER_MM["A4"]
+    if page[0] * page[1] <= a4[0] * a4[1] + 1 or share >= PAGE_SHARE:
+        return [], figures, []
+    return [Violation(
+        "poor_page_use",
+        f"the drawing covers {share:.1%} of a {_fmt(page[0])} x {_fmt(page[1])} mm page {_fmt_box(used)}; choose a smaller "
+        f"paper (set_paper) or spread the blocks over the page",
+        sheet.name, (used[0], used[1]))], figures, []
+
+
 # ---------------------------------------------------------------------------------------------
 # Entry points
 # ---------------------------------------------------------------------------------------------
@@ -880,16 +1028,61 @@ def check_sheet(
         *model.model_problems,
     ]
     violations.sort(key=lambda v: (RULES.index(v.rule), v.at_mm or (0.0, 0.0), v.message))
-    return SheetReport(label, tuple(violations), len(model.bodies), len(model.wires))
+    wiring, figures = _label_wiring(model)
+    page, page_figures, page_gaps = _page_use(model, root)
+    return SheetReport(label, tuple(violations), len(model.bodies), len(model.wires), tuple(wiring + page),
+                       tuple(model.gaps + page_gaps), {**figures, **page_figures})
 
 
 def check_project(root: str | Path, **options: Any) -> ProjectReport:
     """Grade every sheet reached from the root sheet (``sheet_tree.walk``: never a glob)."""
     from boardproof import sheet_tree
 
-    tree = sheet_tree.walk(root)
-    reports = [check_sheet(path, name=tree.rel(path), **options) for path in tree.files]
-    return ProjectReport(tuple(reports), tree.problems)
+    return _check_tree(Path(root), sheet_tree.walk(root), **options)
+
+
+def _check_tree(root_file: Path, tree: Any, **options: Any) -> ProjectReport:
+    from boardproof import sheet_style, sheet_tree
+
+    reports = []
+    for path in tree.files:
+        name = tree.rel(path)
+        try:
+            reports.append(check_sheet(sheet_tree.parsed_sheet(tree, path), name=name, **options))
+        except Exception as exc:  # noqa: BLE001 - a sheet that cannot be read is reported, never read as clean
+            reports.append(SheetReport(name, (), 0, 0, not_measured=(f"the sheet cannot be read ({type(exc).__name__}: {exc})",)))
+    problems = list(tree.problems)
+    if tree.files:
+        problems += filter(None, [sheet_style._other_roots(root_file, tree), sheet_style._parent_project(root_file)])
+    return ProjectReport(tuple(reports), tuple(problems))
+
+
+def check_schematic_readability(sch_path: str, root_sch: str | None = None, detail: bool = False) -> dict[str, Any]:
+    """The tool: every sheet of the project, from its root."""
+    from boardproof import output_detail, sheet_authoring, sheet_style
+
+    try:
+        root_file, tree = sheet_style._tree(sch_path, root_sch)
+    except sheet_authoring.SheetAuthoringError as exc:
+        return sheet_authoring.refusal(exc)
+    report = _check_tree(root_file, tree)
+    gaps = [{"sheet": "", "reason": why} for why in report.problems]
+    gaps += [{"sheet": s.sheet, "reason": why} for s in report.sheets for why in s.not_measured]
+    found = [{"severity": severity, **v.as_dict()} for severity, part in (("error", "violations"), ("warning", "warnings"))
+             for s in report.sheets for v in getattr(s, part)]
+    listed = output_detail.capped("findings", found, detail, None)
+    return {
+        "status": "incomplete" if gaps else "ok", "ok": not gaps, "written": False, "root": tree.rel(root_file),
+        **({"reason": f"{len(gaps)} thing(s) could not be measured (not_measured); the sheets are not judged readable"} if gaps else {}),
+        "passed": report.passed, "counts": report.by_rule(),
+        "warning_counts": {r: sum(1 for f in found if f["rule"] == r) for r in WARNING_RULES},
+        "sheets": [{"sheet": s.sheet, "passed": s.passed and not report.problems, "violations": len(s.violations),
+                    "warnings": len(s.warnings), **s.measured} for s in report.sheets],
+        "not_measured": gaps, **listed,
+        **({"detail_note": f"findings is cut to the first {output_detail.FINDINGS_LIMIT}; pass detail=true for every one."}
+           if listed["findings_truncated"] else {}),
+        "not_checked": list(NOT_CHECKED),
+    }
 
 
 def summarise(reports: Sequence[ProjectReport]) -> dict[str, Any]:
@@ -912,21 +1105,29 @@ def summarise(reports: Sequence[ProjectReport]) -> dict[str, Any]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """``python -P -m boardproof.schematic_readability <root.kicad_sch | directory> ...``: print the
-    per-rule baseline (a directory is searched for ``*.kicad_sch`` roots, one per project: the
-    sheet named like its ``.kicad_pro``)."""
+    figures (a directory is searched for ``*.kicad_sch`` roots, one per project: the
+    sheet named like its ``.kicad_pro``). Exit 1 when a file given by name does not pass, or a directory
+    holds no project; a directory is a baseline over many projects and exits 0 whatever it grades."""
     args = list(sys.argv[1:] if argv is None else argv)
-    roots: list[Path] = []
+    roots: list[tuple[Path, bool]] = []  # root, named as a file
+    empty = not args
     for arg in args:
         path = Path(arg)
         if path.is_dir():
-            roots.extend(sorted(p.with_suffix(".kicad_sch") for p in path.rglob("*.kicad_pro")
-                                if p.with_suffix(".kicad_sch").is_file()))
+            found = sorted(p.with_suffix(".kicad_sch") for p in path.rglob("*.kicad_pro") if p.with_suffix(".kicad_sch").is_file())
+            empty = empty or not found
+            roots.extend((p, False) for p in found)
         else:
-            roots.append(path)
-    reports = [check_project(r) for r in roots]
-    for root, report in zip(roots, reports, strict=True):
+            roots.append((path, True))
+    reports = [check_project(root) for root, _named in roots]
+    for (root, _named), report in zip(roots, reports, strict=True):
         for sheet in report.sheets:
-            print(f"{root.parent.name}/{sheet.sheet}: {'PASS' if sheet.passed else 'FAIL'} {sheet.by_rule()}")
+            verdict = "INCOMPLETE" if sheet.not_measured else "PASS" if sheet.passed else "FAIL"
+            print(f"{root.parent.name}/{sheet.sheet}: {verdict} {sheet.by_rule()}")
+            for why in sheet.not_measured:
+                print(f"{root.parent.name}/{sheet.sheet}: not measured: {why}")
+            for warning in sheet.warnings:
+                print(f"{root.parent.name}/{sheet.sheet}: warning {warning.rule}: {warning.message}")
         for problem in report.problems:
             print(f"{root.parent.name}: sheet-tree problem: {problem}")
     summary = summarise(reports)
@@ -934,7 +1135,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     for rule in RULES:
         print(f"  {rule}: {summary['violations_by_rule'][rule]} violations on "
               f"{summary['sheets_failing_by_rule'][rule]} sheets")
-    return 0
+    failed = any(named and not report.passed for (_root, named), report in zip(roots, reports, strict=True))
+    return 1 if failed or empty else 0
 
 
 if __name__ == "__main__":
