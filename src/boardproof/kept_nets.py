@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from boardproof import changed_copper, raw_geometry, via_contact, write_layer
-from boardproof.drc_compare import _as_one
+from boardproof.raw_geometry import _as_one
 
 ROUTER_KINDS = ("segment", "arc", "via")  # what an import carries out of KiCad's saved copy
 _LISTED_IN_REASON = 5
@@ -24,6 +24,10 @@ _GEOMETRY = ("at", "start", "mid", "end", "center", "pts", "layer", "layers")
 
 class NotCompared(ValueError):
     """The nets of the two boards cannot be compared: never read as unchanged."""
+
+
+class Unreadable(NotCompared):
+    """The board KiCad saved cannot be read back."""
 
 
 def _on_copper(node: Any) -> bool:
@@ -127,8 +131,11 @@ def said(found: list[dict]) -> str:
 
 
 def between(source: Path, written: Path) -> list[dict]:
-    """:func:`changes` of two board files, with :func:`add_pads`."""
-    after = write_layer.load(written)
+    """:func:`changes` of two board files, with :func:`add_pads`. Raises :class:`Unreadable` for ``written``."""
+    try:
+        after = write_layer.load(written)
+    except Exception as exc:
+        raise Unreadable(str(exc)) from exc
     found = changes(write_layer.load(source), after)
     if found:
         add_pads(after, found)
