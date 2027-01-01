@@ -41,7 +41,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, input_prep, kicad_cli, muted_checks, output_detail, raw_geometry, _self_check, spec_check, write_layer
+from boardproof import checkpoint, footprint_page_form, input_prep, kicad_cli, muted_checks, output_detail, raw_geometry, _self_check, spec_check, write_layer
 from boardproof import verify_board as gate
 
 for _name in ("_top_level", "_parse"):
@@ -780,6 +780,8 @@ def _plan(
             if mod is None:
                 left = kicad_cli.stock_left_out()
                 why = f"hole {ref}: footprint {fp_name} not found in the KiCad footprint libraries" + (f"; {left}" if left else "")
+            elif bad := footprint_page_form.unproven(input_prep._parse(mod)):  # issue 939
+                why = f"hole {ref}: footprint {fp_name} holds an item whose form on a board is not proven: {', '.join(bad)}"
         seen.add(ref)
         if why is None:
             radius = float(spec["keepout_radius_mm"])
@@ -997,6 +999,7 @@ def _write(src: Path, tmp: Path, plan: dict) -> dict:
         at = footprints[-1].find("at")
         at.set_value(0, hole["at"][0])
         at.set_value(1, hole["at"][1])
+        footprint_page_form.to_page(footprints[-1])  # zones and points to page coordinates (issue 939)
         hole_footprints.append(footprints[-1])
 
     for node in [c for c in root.children if c.name in _EDGE_KINDS and _layer(c) == _EDGE_LAYER]:
@@ -1065,6 +1068,11 @@ def _verify(src: Path, state: dict, plan: dict, drc: Any) -> dict:
             raise checkpoint.NotVerified(
                 f"CRITICAL: raw (at ...) of {hole['reference']} after reload is {at}, not {hole['at']}",
                 [checkpoint.mismatch(name, f"footprint:{hole['reference']} (at ...)", hole["at"], at)],
+            )
+        if problem := footprint_page_form.zone_problem(fp, write_layer.load(hole["footprint_file"])):  # issue 939
+            raise checkpoint.NotVerified(
+                f"CRITICAL: {hole['reference']}: {problem}",
+                [checkpoint.mismatch(name, f"footprint:{hole['reference']} (zone ...)", "the library footprint's zones", problem)],
             )
     keepouts = [c for c in fresh.children if c.name == "zone" and c.find("keepout") is not None]
     if len(keepouts) < len(plan["holes"]):

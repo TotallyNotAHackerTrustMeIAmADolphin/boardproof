@@ -67,6 +67,11 @@ def _points_of(zone: Any, names: tuple[str, ...]) -> list[Any]:
     return found
 
 
+def zone_points(footprint: Any) -> list[tuple[float, float]]:
+    """The outline points of the footprint's own zones and rule areas, in the coordinates they are stored in."""
+    return [_xy(p) for zone in _lists(footprint) if zone.name == "zone" for p in _points_of(zone, ("polygon",))]
+
+
 def _xy(node: Any) -> tuple[float, float]:
     values = [c.value for c in node.children if c.is_atom]
     if len(values) < 2:

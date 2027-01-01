@@ -10,6 +10,7 @@ follows.
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import hashlib
 import logging
@@ -24,7 +25,7 @@ from typing import Any, Literal
 import shapely
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import _self_check, alignment_offsets, checkpoint, connector_pin_labels, copper_width_compare, decoupling_copper, edge_loops, footprint_flip, kicad_cli, net_propagation, outline_shape, output_detail, placement_anchor, raw_geometry, reference_text_placement, rule_files, spec_check, write_layer
+from boardproof import _self_check, alignment_offsets, checkpoint, connector_pin_labels, copper_width_compare, decoupling_copper, edge_loops, footprint_flip, footprint_page_form, kicad_cli, net_propagation, outline_shape, output_detail, placement_anchor, raw_geometry, reference_text_placement, rule_files, spec_check, write_layer
 from boardproof.testpoint_placement import CHECK_SENTENCE as TESTPOINT_CHECK_SENTENCE
 from boardproof.krt_decoupling_placement import SENTENCE as DECOUPLING_PLACEMENT_SENTENCE
 from boardproof.passive_distance import DEFAULT_MAX_DISTANCE_MM as PASSIVE_DEFAULT_MAX_DISTANCE_MM
@@ -824,6 +825,28 @@ def _flip_check(board: Any, source: Any, flips: dict[str, _Flip], changed: list[
     return verify
 
 
+def _zone_check(libraries: dict[str, Any], then: Any) -> Any:
+    """The self-check of a call that adds footprints (issue 939): on the temporary file the zones and rule areas of each
+    added one lie where its library footprint puts them; ``then`` is the check of the flips, or None."""
+
+    def verify(temp: Path) -> None:
+        if then is not None:
+            then(temp)
+        if not libraries:
+            return
+        root = write_layer.load(temp)
+        wrong = []
+        for ref, library in libraries.items():
+            found = [n for n in root.children if not n.is_atom and n.name == "footprint" and raw_geometry.reference_of(n) == ref]
+            problem = footprint_page_form.zone_problem(found[-1], library) if found else "the added footprint is not in the file"
+            if problem:
+                wrong.append(f"{ref}: {problem}")
+        if wrong:
+            raise placement_anchor.NotVerified("the written board does not hold the added footprint's zones: " + "; ".join(wrong[:5]), wrong)
+
+    return verify
+
+
 _TEXT_LAYERS = ("F.SilkS", "B.SilkS", "F.Fab", "B.Fab", "Dwgs.User", "Cmts.User", "Eco1.User", "Eco2.User",
                 *(f"User.{n}" for n in range(1, 46)))
 
@@ -943,6 +966,7 @@ def build(mcp: MCPServer) -> list[str]:
         moved: list[str] = []
         rotation_kept: list[str] = []
         errors: list[dict] = []
+        libraries: dict[str, Any] = {}  # reference -> the added footprint before it took the board's form
         locked = _locked_references(path, source)
         flips: dict[str, _Flip] = {}
         try:
@@ -1000,7 +1024,17 @@ def build(mcp: MCPServer) -> list[str]:
                         board.add_footprint_from_file(library_id, ref, x, y, rotation=new_rotation, layer=layer, value=spec.get("value") or "")
                     else:
                         board.add_footprint(library_id, ref, x, y, rotation=new_rotation, layer=layer, value=spec.get("value") or "")
+                    node = board.get_footprint(ref)._sexp_node
+                    library = copy.deepcopy(node)  # zones and points still as in the library file
+                    try:
+                        footprint_page_form.to_page(node)  # issue 939
+                    except footprint_page_form.Unproven as exc:
+                        board.remove_footprint(ref)
+                        errors.append({"spec": spec, "code": "footprint_unsupported", "reason": (
+                            f"{ref} was not added: {library_id} holds an item whose form on a board is not proven ({exc})")})
+                        continue
                     _round_at_to_nm(board, ref)  # the add writes local + origin as a raw float sum too
+                    libraries[ref] = library
                     placed.append(ref)
             except Exception as exc:  # noqa: BLE001
                 errors.append({"spec": spec, "reason": str(exc)})
@@ -1020,7 +1054,8 @@ def build(mcp: MCPServer) -> list[str]:
 
         if placed or moved:
             try:
-                write_layer.save_pcb(board, path, verify=_flip_check(board, source, flips, moved, placed) if flips else None)
+                flip_check = _flip_check(board, source, flips, moved, placed) if flips else None
+                write_layer.save_pcb(board, path, verify=_zone_check(libraries, flip_check) if flips or libraries else None)
             except placement_anchor.NotVerified as exc:
                 return _not_verified(exc)
             except Exception as exc:  # noqa: BLE001

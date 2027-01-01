@@ -6,14 +6,19 @@ the raw coordinates are compared with that file."""
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 
 import pytest
 from kicad_tools.schema.pcb import PCB
+from mcp.server.mcpserver import MCPServer
 
-from boardproof import footprint_flip, footprint_page_form, kicad_cli, write_layer
+from boardproof import board_outline, footprint_flip, footprint_page_form, kicad_cli, placement_anchor, raw_geometry, schematic_import, write_layer
 from tests import _kicad_oracle
+from tests._fixture_copy import copy_fixture
+from tests._self_check_helpers import corrupt_pcb_saves
+from tests.test_placement_toolset import _build_and_get_fns
 
 SCRIPT = Path(__file__).with_name("_pcbnew_add.py")
 SHT4X = ("Sensor_Humidity", "Sensirion_DFN-4_1.5x1.5mm_P0.8mm_SHT4x_NoCentralPad")
@@ -164,3 +169,146 @@ def test_an_item_with_no_proven_board_form_is_named_and_nothing_changes(tmp_path
     with pytest.raises(footprint_page_form.Unproven, match=token):
         footprint_page_form.to_page(footprint)
     assert write_layer.serialise(footprint, compact=True) == before
+
+
+# --- the three paths that add a library footprint ---------------------------------------------------------------------
+
+RUNG1 = Path(__file__).resolve().parents[1] / "evals" / "rung1" / "project"
+NAME = "rung1_usbc_attiny1616"
+
+
+def _project(tmp_path: Path, lib_id: str) -> Path:
+    """A copy of rung 1 whose C1 has the footprint ``lib_id``."""
+    dest = tmp_path / "proj"
+    copy_fixture(RUNG1, dest)
+    sch = dest / f"{NAME}.kicad_sch"
+    root = write_layer.load(sch)
+    symbol = next(s for s in root.children if s.name == "symbol" and any(
+        p.name == "property" and [str(v) for v in p.values[:2]] == ["Reference", "C1"] for p in s.children))
+    prop = next(p for p in symbol.children if p.name == "property" and str(p.values[0]) == "Footprint")
+    write_layer.set_string(prop, 1, lib_id)
+    write_layer.save(root, sch)
+    return dest / f"{NAME}.kicad_pcb"
+
+
+def _local_part(pcb: Path, dimension: bool) -> None:
+    """A project library ``Local`` with the sensor, plus with ``dimension`` a dimension out of one of KiCad's footprints."""
+    pretty = pcb.parent / "Local.pretty"
+    pretty.mkdir()
+    footprint = write_layer.load(_stock(SHT4X))
+    if dimension:
+        scale = write_layer.load(_stock(("Symbol", "Smolhaj_Scale_0.1")))
+        footprint.append(next(c for c in scale.children if not c.is_atom and c.name == "dimension"))
+    write_layer.save(footprint, pretty / "Part.kicad_mod")
+    table = pcb.parent / "fp-lib-table"  # a library table is no KiCad design file: plain text
+    row = '(lib (name "Local") (type "KiCad") (uri "${KIPRJMOD}/Local.pretty") (options "") (descr ""))'
+    table.write_text(table.read_text(encoding="utf-8").rstrip().removesuffix(")") + f"  {row}\n)\n", encoding="utf-8")
+
+
+def _named(root: Any, ref: str) -> Any:
+    return next(c for c in root.children if not c.is_atom and c.name == "footprint" and raw_geometry.reference_of(c) == ref)
+
+
+def _tools() -> dict:
+    return _build_and_get_fns(MCPServer("test"))
+
+
+def _imported(tmp_path: Path, lib_id: str) -> Path:
+    pcb = _project(tmp_path, lib_id)
+    proposal = schematic_import.propose_schematic_import(pcb, output_dir=tmp_path / "out")
+    assert proposal["status"] == "proposed", proposal
+    done = schematic_import.confirm_schematic_import(pcb, proposal["revision_token"])
+    assert done["status"] == "imported", done
+    return tmp_path / "out" / pcb.name
+
+
+def test_the_imported_keepout_is_where_kicad_writes_it_and_stays_with_the_part_when_placed(tmp_path, kicad):
+    out = _imported(tmp_path, ":".join(SHT4X))
+    part = _named(write_layer.load(out), "C1")
+    assert footprint_page_form.zone_problem(part, write_layer.load(_stock(SHT4X))) is None
+    ox, oy = placement_anchor.outline_rect(write_layer.load(out))[0].origin
+    x, y = ox + 10.0, oy + 10.0  # a place on the board
+    moved = _tools()["place_footprints"](str(out), [{"reference": "C1", "x": 10, "y": 10, "rotation": 37}])
+    assert not moved.get("errors") and moved.get("moved_count") == 1, moved
+    theirs = _footprint(kicad(SHT4X, 37.0, False))
+    shift = (x - AT[0], y - AT[1])
+    placed = _named(write_layer.load(out), "C1")
+    ours_zone = sorted((p[0] - shift[0], p[1] - shift[1]) for k, p in _page(placed) if k == "zone")
+    theirs_zone = sorted(p for k, p in _page(theirs) if k == "zone")
+    assert len(ours_zone) == len(theirs_zone) > 0
+    assert all(math.dist(a, b) < 2e-6 for a, b in zip(ours_zone, theirs_zone, strict=True))
+
+
+def test_the_import_refuses_a_part_with_a_dimension_by_name_and_writes_nothing(tmp_path):
+    pcb = _project(tmp_path, "Local:Part")
+    _local_part(pcb, True)
+    before = pcb.read_bytes()
+    result = schematic_import.propose_schematic_import(pcb, output_dir=tmp_path / "out")
+    assert result["status"] == "blocked" and "C1 (Local:Part): (dimension ...)" in result["reason"], result
+    assert not result.get("revision_token") and pcb.read_bytes() == before
+
+
+def test_the_import_self_check_fires_on_a_keepout_written_elsewhere(tmp_path, monkeypatch):
+    pcb = _project(tmp_path, ":".join(SHT4X))
+    proposal = schematic_import.propose_schematic_import(pcb, output_dir=tmp_path / "out")
+
+    def shift(root: Any) -> None:
+        zone = next(c for f in root.children if f.name == "footprint" for c in f.children if c.name == "zone")
+        xy = next(iter(zone.find("polygon").find("pts").children))
+        xy.set_value(0, float(xy.values[0]) + 1.0)
+
+    spy = corrupt_pcb_saves(monkeypatch, shift, when=lambda p: ".tmp-" in str(p))
+    result = schematic_import.confirm_schematic_import(pcb, proposal["revision_token"])
+    assert result["status"] != "ok" and "does not lie where" in result["reason"], result
+    assert spy and not (tmp_path / "out").exists()
+
+
+def test_place_footprints_adds_the_keepout_at_the_part(tmp_path):
+    pcb = _project(tmp_path, ":".join(SHT4X))
+    result = _tools()["place_footprints"](str(pcb), [{"reference": "U9", "library_id": str(_stock(SHT4X)), "x": 10, "y": 10,
+                                                      "rotation": 37}])
+    assert result["placed_count"] == 1 and not result["errors"], result
+    assert footprint_page_form.zone_problem(_named(write_layer.load(pcb), "U9"), write_layer.load(_stock(SHT4X))) is None
+
+
+def test_place_footprints_refuses_a_part_with_a_dimension_by_name(tmp_path):
+    pcb = _project(tmp_path, ":".join(SHT4X))
+    _local_part(pcb, True)
+    before = pcb.read_bytes()
+    result = _tools()["place_footprints"](str(pcb), [{"reference": "U9", "x": 10, "y": 10,
+                                                      "library_id": str(pcb.parent / "Local.pretty" / "Part.kicad_mod")}])
+    assert result["errors"][0]["code"] == "footprint_unsupported" and "(dimension ...)" in result["errors"][0]["reason"], result
+    assert pcb.read_bytes() == before
+
+
+def test_place_footprints_self_check_fires_on_a_keepout_written_elsewhere(tmp_path, monkeypatch):
+    pcb = _project(tmp_path, ":".join(SHT4X))
+    before = pcb.read_bytes()
+    monkeypatch.setattr(footprint_page_form, "to_page", lambda node: None)  # the keepout stays in library coordinates
+    result = _tools()["place_footprints"](str(pcb), [{"reference": "U9", "library_id": str(_stock(SHT4X)), "x": 10, "y": 10}])
+    assert result["status"] != "ok" and "keepout" not in str(result.get("placed")) and "does not lie where" in str(result), result
+    assert pcb.read_bytes() == before
+
+
+def _hole(pcb: Path, footprint: str) -> dict:
+    return board_outline.propose_board_outline(
+        pcb, {"x": 100, "y": 100, "width": 60, "height": 40}, output_dir=pcb.parent.parent / "outline",
+        mounting_holes=[{"reference": "H1", "x": 120, "y": 120, "keepout_radius_mm": 4, "footprint": footprint}])
+
+
+def test_a_mounting_hole_with_a_keepout_gets_it_at_the_hole(tmp_path):
+    pcb = _project(tmp_path, ":".join(SHT4X))
+    _local_part(pcb, False)
+    proposal = _hole(pcb, "Local:Part")
+    assert proposal["status"] == "proposed", proposal
+    done = board_outline.confirm_board_outline(pcb, proposal["revision_token"])
+    assert done["status"] == "built", done
+    part = _named(write_layer.load(tmp_path / "outline" / pcb.name), "H1")
+    assert footprint_page_form.zone_problem(part, write_layer.load(_stock(SHT4X))) is None
+
+
+def test_a_mounting_hole_footprint_with_a_dimension_is_refused_by_name(tmp_path):
+    pcb = _project(tmp_path, ":".join(SHT4X))
+    _local_part(pcb, True)
+    proposal = _hole(pcb, "Local:Part")
+    assert proposal["status"] != "proposed" and "(dimension ...)" in str(proposal), proposal
