@@ -686,7 +686,7 @@ def _pre_order_tool(mcp: MCPServer) -> None:
             "otherwise their silkscreen is a difference), polarity (polarised parts to look at, one reason each: a capacitor's plus pad or a "
             "diode the wrong way round going by the net names, a footprint mark on the other pad than the symbol's pin name says, no "
             "direction visible on the silkscreen; only a K, A, + or - text, a drawn + or a diode's bar counts as a footprint mark; "
-            "incomplete, naming them, where parts could not be judged). Each item has a state, best to worst: not_applicable and "
+            "incomplete, with one sentence that counts them by reason, where parts could not be judged). Each item has a state, best to worst: not_applicable and "
             "no_findings, warnings, incomplete (it could not run or prove its point), findings. order, the first field, "
             "says what stands against ordering (not yet: ...) or that no blocker was found; it is never a yes. small_or_to_judge and "
             "not_known list every further point, under the item's title. Report every item that is not "

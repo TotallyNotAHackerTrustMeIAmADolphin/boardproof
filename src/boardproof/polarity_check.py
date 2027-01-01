@@ -4,13 +4,14 @@ Read from the board's own tokens: each pad's net and ``(pinfunction)`` (the symb
 footprint draws. Three faults, each a thing to look at and never a verdict:
 
 * ``circuit``: the plus pad of a capacitor on the lower of two nets whose names give their order; a diode straight between
-  ground and a supply the way it conducts (an LED: the way it never lights); one diode turned against its like at a net.
+  ground and a supply the way it conducts (an LED: the way it never lights). Only this proven wrong case is told: a name gives
+  its place only as ground, with a stated voltage, or as exactly VCC, VDD, VBUS, VBAT or VIN.
 * ``footprint``: the footprint marks one pad as cathode or plus and the symbol's pin name on it says the other.
 * ``unseen``: no mark on the silkscreen, or one only inside the body outline drawn on the fab layer.
 
 A mark is what is drawn: a ``K``, ``A``, ``+`` or ``-`` text, a ``+`` of two crossing lines, and for a diode a bar across the
-axis of the two pads with no counterpart on the other side. Marks that disagree mean the drawing is not read. A pad number
-alone is never a proof. What is or may be polarised and cannot be judged is listed in ``not_judged``.
+axis of the two pads with no counterpart on the other side. A pad number alone is never a proof. Of ``footprint`` and ``unseen``
+every recognised part gets a line, is proven fine, or is listed in ``not_judged`` with the reason.
 
 Not looked at: the rotation a fab needs in the placement file (no file of the project holds it), and marks drawn on the
 board outside the footprint.
@@ -20,8 +21,9 @@ from __future__ import annotations
 
 import math
 import re
+from collections import Counter
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 from boardproof import decoupling_check, footprint_silk, raw_geometry
 from boardproof.output_detail import listing
@@ -31,13 +33,17 @@ Point = tuple[float, float]
 
 _TOLERANCE_MM = 0.15  # two bars this far from the bisector are each other's counterpart
 _SAME_MM = 0.08  # two drawn places this close are the same place: the flat side of a 3 mm LED is 0.11 mm
+_NAMED = 5  # references named in the sentence on what was not judged; all are in the details
 _LEFT, _RIGHT = 0, 1  # the side of the first and of the second pad
 _PAIRS = ({"cathode", "anode"}, {"plus", "minus"})
-_NAMES = {"K": "cathode", "C": "cathode", "A": "anode", "+": "plus", "-": "minus"}
+_NAMES = {"k": "cathode", "cathode": "cathode", "anode": "anode", "+": "plus", "-": "minus"}
+# "a" and "c" also name the pins of jumpers, gates and packages: they count on a diode, or beside the other pole
+_SHORT_NAMES = {"a": ("anode", "cathode"), "c": ("cathode", "anode")}
+_SUPPLIES = frozenset(("VCC", "VDD", "VBUS", "VBAT", "VIN"))  # a supply without a stated voltage that is surely above ground
 _BIDIRECTIONAL = ({"A1", "A2"}, {"K1", "K2"})
 _TEXTS = {"K": ("cathode", True), "A": ("cathode", False), "+": ("plus", True), "-": ("plus", False)}  # what, and whether its side has it
 _DIODE_LIBRARY = re.compile(r"(^|[:_])(diode|led|d)([_-]|$)", re.IGNORECASE)
-_DIODE_REFERENCE = re.compile(r"^(D|LED|LD)\d")
+_DIODE_REFERENCE = re.compile(r"^(D|CR|LED|LD)\d")
 _CAPACITOR_LIBRARY = re.compile(r"(^|[:_])(cp|c_pol|c_tantal|elko)[_-]|tantal|c_elec", re.IGNORECASE)
 _LED = re.compile(r"(^|[:_ -])led|^ld\d", re.IGNORECASE)
 _VOLTS = re.compile(r"^([+-])?(\d+)(?:\.(\d+))?V(\d*)", re.IGNORECASE)
@@ -150,13 +156,14 @@ def _marks(drawing: _Drawing, what: str) -> set[int]:
 
 
 def _shown(drawing: _Drawing) -> str:
-    """Whether the silkscreen shows a direction: "shown", "hidden" (only inside the body drawn on the fab layer) or "none"."""
+    """Whether the silkscreen shows a direction: "shown", "hidden" (only inside the body drawn on the fab layer), "none", or
+    "unknown" (something differs between the ends, and no body is drawn that says whether the part covers it)."""
     silk = _segments(drawing.lines["silk"])
     body = [p for a, b in _segments(drawing.lines["fab"]) if abs(a[1]) > 0.02 or abs(b[1]) > 0.02 for p in (a, b)]  # no lead on the axis
     box = (min(x for x, _ in body), min(y for _, y in body), max(x for x, _ in body), max(y for _, y in body)) if body else None
 
     def outside(p: Point) -> bool:
-        return box is None or not (box[0] - 0.05 <= p[0] <= box[2] + 0.05 and box[1] - 0.05 <= p[1] <= box[3] + 0.05)
+        return box is not None and not (box[0] - 0.05 <= p[0] <= box[2] + 0.05 and box[1] - 0.05 <= p[1] <= box[3] + 0.05)
 
     found = "none"
     for p in (place for layer, _mark, place in drawing.texts if layer == "silk"):
@@ -173,7 +180,7 @@ def _shown(drawing: _Drawing) -> str:
             if outside(p):
                 return "shown"
             found = "hidden"
-    return found
+    return "unknown" if box is None and found == "hidden" else found
 
 
 def _distance(p: Point, a: Point, b: Point) -> float:
@@ -184,15 +191,16 @@ def _distance(p: Point, a: Point, b: Point) -> float:
 
 
 def _rank(net: str) -> tuple[int, float | None] | None:
-    """(-1 negative rail, 0 ground, 1 positive rail; volts when the name gives them), else None."""
+    """(-1 negative rail, 0 ground, 1 positive rail; volts when the name gives them), else None: the name gives no place."""
     kind, _ = decoupling_check.classify_net(net, set(), True)
     if kind == "ground":
         return 0, 0.0
-    if kind != "power":
-        return None
-    volts = _VOLTS.match(net.rsplit("/", 1)[-1])
-    if volts is None:
+    name = net.rsplit("/", 1)[-1]
+    if name.upper() in _SUPPLIES:
         return 1, None
+    volts = _VOLTS.match(name) if kind == "power" else None
+    if volts is None:
+        return None
     sign, whole, point, after = volts.groups()
     value = float(f"{whole}.{point or after or 0}")
     return (-1, -value) if sign == "-" else (1, value)
@@ -218,6 +226,14 @@ def _is_diode(reference: str, lib_id: str) -> bool:
     return bool(_DIODE_REFERENCE.match(reference) or _DIODE_LIBRARY.search(lib_id))
 
 
+def _poles(names: list[str], diode: bool) -> list[str | None]:
+    """The pole each pin name reads as, else None."""
+    lower = [name.strip().lower() for name in names]
+    strong = {_NAMES.get(name) for name in lower}
+    return [_NAMES.get(name) or (_SHORT_NAMES[name][0] if name in _SHORT_NAMES and (diode or _SHORT_NAMES[name][1] in strong) else None)
+            for name in lower]
+
+
 def _read_part(footprint: Any, table: dict[int, str], reference: str) -> tuple[_Part | None, str | None]:
     """(the two-pole part, None), or (None, why a part that may be polarised is not judged), or (None, None)."""
     lib_id = str(footprint.children[0].value) if footprint.children and footprint.children[0].is_atom else ""
@@ -229,91 +245,93 @@ def _read_part(footprint: Any, table: dict[int, str], reference: str) -> tuple[_
         name = _text(raw_geometry.child(pad, "pinfunction")).removesuffix(f"_{number}")
         x, y, _ = raw_geometry.at_of(pad, f"a pad of {reference}")
         pads.setdefault(number, (raw_geometry.net_name(pad, table), name, (x, y)))
-    names = {name for _, name, _ in pads.values()}
-    diode = _is_diode(reference, lib_id)
-    capacitor = bool(_CAPACITOR_LIBRARY.search(lib_id))
-    # "C" and "A" also name the pins of jumpers and packages, so they count on a diode only
-    maybe = diode or capacitor or (len(pads) == 2 and (names == {"+", "-"} or names == {"K", "A"}))
+    names = [name for _, name, _ in pads.values()]
+    by_kind = _is_diode(reference, lib_id) or bool(_CAPACITOR_LIBRARY.search(lib_id))
     if len(pads) != 2:
-        return None, (f"{len(pads)} pads: only a part with two is judged" if maybe else None)
-    if names in _BIDIRECTIONAL:
+        spelled = {name.strip().lower() for name in names} & {"cathode", "anode"}
+        return None, (f"it has {len(pads)} pads, and only a part with two is judged" if by_kind or spelled else None)
+    if set(names) in _BIDIRECTIONAL:
         return None, None
     numbers = tuple(sorted(pads))
     value = next((str(p.values[1]) for p in footprint.children
                   if not p.is_atom and p.name == "property" and len(p.values) > 1 and p.values[0] == "Value"), "")
     (net_a, name_a, at_a), (net_b, name_b, at_b) = pads[numbers[0]], pads[numbers[1]]
     if math.dist(at_a, at_b) < 0.01:
-        return None, ("its two pads lie on one place" if maybe else None)
+        return None, ("its two pads lie on one place" if by_kind or any(_poles(names, by_kind)) else None)
     return _Part(reference, lib_id, value, numbers, (net_a, net_b), (name_a, name_b), (at_a, at_b)), None
 
 
+def _judge(footprint: Any, part: _Part, findings: list[dict], unjudged: Callable[[str], None]) -> bool:
+    """One two-pad footprint: whether it is recognised as polarised; its lines and what of it is not judged."""
+    diode = _is_diode(part.reference, part.lib_id)
+    poles = _poles(list(part.names), diode)
+    drawing = _drawing(footprint, part)
+    paired = set(poles) in _PAIRS
+    if set(poles) == {"cathode", "anode"}:
+        what = "cathode"
+    elif set(poles) == {"plus", "minus"}:
+        what = "plus"
+    elif diode:  # it may be bidirectional: without both names nothing is said of its drawing
+        unjudged("the pin names do not say which pad is the cathode")
+        return True
+    elif _CAPACITOR_LIBRARY.search(part.lib_id) or _marks(drawing, "plus"):
+        what = "plus"
+    elif any(poles):
+        unjudged("the pin names do not say which two poles it has")
+        return True
+    else:
+        return False
+    marked = _marks(drawing, what)
+    named = poles.index(what) if paired else None
+    if len(marked) > 1:
+        unjudged("the footprint's marks disagree")
+    elif named is None:
+        unjudged(f"the pin names do not say which pad is {what}")
+    elif not marked:
+        unjudged("no mark of the footprint could be read to compare with the pin names")
+    elif marked != {named}:
+        drawn = next(iter(marked))
+        findings.append(_finding("footprint", part, drawn, f"the footprint marks pad {part.numbers[drawn]} as {what}, and the "
+                                 f"symbol's pin name says pad {part.numbers[named]} is the {what}"))
+    shown = _shown(drawing)
+    if shown == "unknown":
+        unjudged("no body outline on the fab layer says whether the part covers the mark")
+    elif shown != "shown":
+        findings.append(_finding("unseen", part, named or 0, "no mark on the silkscreen shows its direction" if shown == "none"
+                                 else "the only mark on the silkscreen lies inside the body outline, under the part"))
+    if what == "cathode":
+        _across_rails(part, poles.index("cathode"), findings)
+        return True
+    plus = named if named is not None else (next(iter(marked)) if len(marked) == 1 else None)
+    if plus is not None and _lower(part.nets[plus], part.nets[1 - plus]):
+        findings.append(_finding("circuit", part, plus, f"its plus pad is on the lower net: the other pad is on {part.nets[1 - plus]}"))
+    return True
+
+
 def check(root: Any) -> dict[str, Any]:
-    """``{"polarised": n, "findings": [...], "not_judged": [{"reference", "why"}]}`` of a parsed board."""
+    """``{"polarised": n, "findings": [...], "not_judged": [{"reference", "why", "part"}]}`` of a parsed board; ``part``
+    tells footprints apart that share a reference."""
     table = raw_geometry.net_table(root)
     findings: list[dict] = []
     not_judged: list[dict] = []
-    diodes: list[tuple[_Part, int]] = []  # with the index of the cathode
     polarised = 0
-    for footprint in (c for c in root.children if not c.is_atom and c.name == "footprint"):
+    footprints = (c for c in root.children if not c.is_atom and c.name == "footprint")
+    for number, footprint in enumerate(footprints):
         reference = raw_geometry.reference_of(footprint) or "?"
 
-        def unjudged(why: str, reference: str = reference) -> None:
-            not_judged.append({"reference": reference, "why": why})
+        def unjudged(why: str, reference: str = reference, number: int = number) -> None:
+            not_judged.append({"reference": reference, "why": why, "part": number})
 
         try:
             part, why = _read_part(footprint, table, reference)
-            if part is None:
-                if why:
-                    polarised += 1
-                    unjudged(why)
-                continue
-            poles = tuple(None if name == "C" and not _is_diode(reference, part.lib_id) else _NAMES.get(name) for name in part.names)
-            drawing = _drawing(footprint, part)
-            if set(poles) == {"cathode", "anode"}:
-                kind = "diode"
-            elif set(poles) == {"plus", "minus"}:
-                kind = "plus"
-            elif _is_diode(reference, part.lib_id):
+            if part is not None:
+                polarised += _judge(footprint, part, findings, unjudged)
+            elif why:
                 polarised += 1
-                unjudged("the pin names do not say which pad is the cathode")
-                continue
-            elif _CAPACITOR_LIBRARY.search(part.lib_id) or _marks(drawing, "plus"):
-                kind = "plus"
-            else:
-                continue
-            polarised += 1
-            what = "cathode" if kind == "diode" else "plus"
-            marked = _marks(drawing, what)
-            disagree = len(marked) > 1
-            if disagree:
-                unjudged("the footprint's marks disagree")
-            named = poles.index(what) if what in poles else None
-            if named is not None and len(marked) == 1 and marked != {named}:
-                drawn = next(iter(marked))
-                findings.append(_finding("footprint", part, drawn, f"the footprint marks pad {part.numbers[drawn]} as {what}, and the "
-                                         f"symbol's pin name says pad {part.numbers[named]} is the {what}"))
-            shown = _shown(drawing)
-            if shown != "shown":
-                i = named if named is not None else 0
-                findings.append(_finding("unseen", part, i, "no mark on the silkscreen shows its direction" if shown == "none"
-                                         else "the only mark on the silkscreen lies inside the body outline, under the part"))
-            if kind == "diode":
-                diodes.append((part, poles.index("cathode")))
-                _across_rails(part, poles.index("cathode"), findings)
-                continue
-            plus = named if named is not None else (next(iter(marked)) if len(marked) == 1 else None)
-            if plus is None and not disagree:
-                unjudged("neither a pin name nor a mark says which pad is plus")
-            elif plus is None:
-                continue
-            elif _lower(part.nets[plus], part.nets[1 - plus]):
-                findings.append(_finding("circuit", part, plus, f"its plus pad is on the lower net: the other pad is on {part.nets[1 - plus]}"))
-            elif _lower(part.nets[plus], part.nets[1 - plus]) is None:
-                unjudged("the net names do not say which of its two nets is higher")
+                unjudged(why)
         except (raw_geometry.RawGeometryError, footprint_silk.SilkError, ValueError, IndexError) as exc:
             polarised += 1
             unjudged(f"it could not be read: {exc}")
-    _against_its_like(diodes, findings)
     return {"polarised": polarised, "findings": findings, "not_judged": not_judged}
 
 
@@ -333,37 +351,22 @@ def _across_rails(part: _Part, cathode: int, findings: list[dict]) -> None:
                                  + ("an LED this way round never lights" if _led(part) else "it conducts straight from supply to ground")))
 
 
-def _against_its_like(diodes: list[tuple[_Part, int]], findings: list[dict]) -> None:
-    """One diode with the other pole on a supply or ground net where two or more of the same kind have one pole."""
-    groups: dict[tuple[str, str, str], list[tuple[_Part, int, str]]] = {}
-    for part, cathode in diodes:
-        for i in (0, 1):
-            if _rank(part.nets[i]) is not None:
-                groups.setdefault((part.lib_id, part.value, part.nets[i]), []).append((part, i, "cathode" if i == cathode else "anode"))
-    said = {f["reference"] for f in findings if f["fault"] == "circuit"}
-    for (_, value, net), members in groups.items():
-        for pole in ("cathode", "anode"):
-            odd = [m for m in members if m[2] == pole]
-            if len(odd) == 1 and len(members) >= 3 and odd[0][0].reference not in said:
-                part, i, _ = odd[0]
-                findings.append(_finding("circuit", part, i, f"it has its {pole} on {net}, where {len(members) - 1} other {value} have the other pole"))
-
-
 def item(board: Any, detail: bool = False) -> dict[str, Any]:
-    """The item of ``run_pre_order_check`` as ``parts`` (state, reason) and its details: one reason per line, for a person to judge, and one that
-    counts and names what was not judged, with which the item is incomplete."""
+    """The item of ``run_pre_order_check`` as ``parts`` (state, reason) and its details: one reason per line, for a person to
+    judge; one sentence that counts what was not judged, with which the item is incomplete; and without either, what was
+    looked at."""
     report = check(board)
+    count = report["polarised"]
     parts = [("warnings", Said(f"{f['reference']} pad {f['pad']} ({f['net'] or 'no net'}): {f['why']}", kind=JUDGE))
              for f in report["findings"]]
-    if report["not_judged"]:
-        by_why: dict[str, list[str]] = {}
-        for n in report["not_judged"]:
-            by_why.setdefault(n["why"], []).append(n["reference"])
-        groups = "; ".join(f"{why}: {', '.join(refs[:8])}" + (f" and {len(refs) - 8} more" if len(refs) > 8 else "")
-                           for why, refs in by_why.items())
-        count = len({n["reference"] for n in report["not_judged"]})
-        parts.append(("incomplete", Said(f"{count} of {report['polarised']} part(s) that are or may be polarised were not judged in "
-                                         f"full ({groups})", kind=NOT_KNOWN)))
-    details = {"polarised": report["polarised"], **listing("findings", report["findings"], detail),
-               **listing("not_judged", report["not_judged"], detail)}
-    return {"parts": parts, **details}
+    if left := report["not_judged"]:
+        whys = Counter(n["why"] for n in left)
+        names = list(dict.fromkeys(n["reference"] for n in left))
+        sentence = (f"{len({n['part'] for n in left})} of {count} part(s) that are or may be polarised were not judged in full ("
+                    + "; ".join(f"{why}: {n}" for why, n in whys.items()) + f"), among them {', '.join(names[:_NAMED])}")
+        parts.append(("incomplete", Said(sentence, kind=NOT_KNOWN)))
+    elif not parts:
+        parts.append(("no_findings", Said(f"the marks of {count} polarised part(s) were looked at" if count
+                                          else "no part was recognised as polarised")))
+    return {"parts": parts, "polarised": count, **listing("findings", report["findings"], detail),
+            **listing("not_judged", [{"reference": n["reference"], "why": n["why"]} for n in left], detail)}

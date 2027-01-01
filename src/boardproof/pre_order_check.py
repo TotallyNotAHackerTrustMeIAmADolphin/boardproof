@@ -82,6 +82,9 @@ NOT_CHECKED = (
     Said("circuit function (no simulation, no spec_check) and mechanical fit",
          owner="whether the circuit does what it is meant to do (no simulation), and how the parts fit mechanically"),
     Said("findings and settings ERC and DRC do not report: see lowered_checks and excluded_count", owner="the findings and settings that ERC and DRC do not report"),
+    Said("the circuit direction of polarised parts is told only where both nets name their order; a diode between signal nets is "
+         "not looked at", owner="whether a polarised part lies the right way round in the circuit, except where both of its nets name "
+         "their order: a diode between signal nets is not looked at"),
     Said("a polarised part that no pin name, drawn + or footprint or part name shows as one, whether a difference between the two "
          "ends of a silkscreen is a mark, and the rotation a fab needs for a part", owner="whether every polarised part was recognised "
          "as one and its mark can be understood"),
