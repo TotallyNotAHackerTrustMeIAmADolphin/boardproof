@@ -122,6 +122,12 @@ def _read(text: str, kind: str) -> _Value | None:
     return _Value(read[values[0]], beside, clear)
 
 
+def quantity(reference: str, text: str) -> float | None:
+    """The one number a Value text states, in the base unit, or None when it does not state exactly one."""
+    value = _read(text.strip(), _kind_unit(reference))
+    return next(iter(value.readings))[0] if value is not None and len(value.readings) == 1 else None
+
+
 def compare(a: tuple[str, str], b: tuple[str, str]) -> str:
     """``equal``, ``different`` or ``unproven`` for two (reference, Value text) pairs."""
     kinds = [_kind_unit(ref) for ref, _ in (a, b)]
