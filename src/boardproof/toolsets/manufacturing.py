@@ -712,7 +712,7 @@ def _pre_order_tool(mcp: MCPServer) -> None:
             "otherwise their silkscreen is a difference), part_review (to judge, never a blocker: parts marked DNP and parts the board excludes "
             "from both parts list and position files without DNP (of both, only footprints on two or more connected nets that are no net tie; the rest is only counted), and a capacitor C<number> exactly 1000 times below the value that most "
             "capacitors on the same two nets have; resistors and other parts are not compared; also the parts whose footprint "
-            "names no 3D model that is drawn, proven net ties, mounting holes, test points and fiducials left out), "
+            "names no 3D model that is drawn, net ties, mounting holes, test points, fiducials and drawings without pads left out where the board also marks them as not bought), "
             "polarity (polarised parts to look at, one reason each: a capacitor's plus pad or a "
             "diode the wrong way round going by the net names, a footprint mark on the other pad than the symbol's pin name says, no "
             "direction visible on the silkscreen; only a K, A, + or - text, a drawn + or a diode's bar counts as a footprint mark; "

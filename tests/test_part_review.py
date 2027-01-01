@@ -158,16 +158,27 @@ def _bare(ref: str, lib: str, attr: str = "", *pads: str, extra: str = "") -> st
 
 
 def test_only_a_proven_tie_hole_fiducial_test_point_or_drawing_goes_without_a_model():
+    """A kind alone is no proof: a bought shunt or antenna can have net-tie pads, so the board must also say it is not bought."""
     both = "exclude_from_bom exclude_from_pos_files"
     one = '(pad "1" smd circle)'
     fiducial = '(pad "" smd circle (property pad_prop_fiducial_glob))'
     parts, rows = _review(
-        _bare("NT1", "NetTie:NetTie-2", "", one, '(pad "2" smd circle)', extra='(net_tie_pad_groups "1,2")'),
-        _bare("H1", "MountingHole:MountingHole_3.2mm", "", '(pad "" np_thru_hole circle)'),
+        _bare("NT1", "NetTie:NetTie-2", both, one, '(pad "2" smd circle)', extra='(net_tie_pad_groups "1,2")'),
+        _bare("H1", "MountingHole:MountingHole_3.2mm", both, '(pad "" np_thru_hole circle)'),
         _bare("FID1", "Fiducial:Fiducial_1mm", "smd exclude_from_bom", fiducial),
         _bare("TP1", "TestPoint:TestPoint_Pad_D1.0mm", both, one),
         _bare("G1", "Symbol:Logo", both),
         # none of these is proven, so each is named
+        _bare("NT2", "Resistor_SMD:R_Shunt_Kelvin", "smd", one, '(pad "2" smd circle)', extra='(net_tie_pad_groups "1,2")'),
+        _bare("H2", "Mechanical:Standoff", "", '(pad "" np_thru_hole circle)'),
+        _bare("J1", "Connector:Wire_Pad", both, one),
+        _bare("TP3", "TestPoint:TestPoint_Bridge", both, one, '(pad "2" smd circle)'),
+        _bare("TP4", "TestPoint:TestPoint_Pad", "exclude_from_bom", one),
+        _bare("TP5", "TestPoint:TestPoint_Pad", "exclude_from_pos_files", one),
+        _bare("FID3", "Fiducial:Fiducial_1mm", "smd exclude_from_bom", '(pad "1" smd circle (property pad_prop_fiducial_glob))'),
+        _bare("FID4", "Fiducial:Fiducial_1mm", "smd exclude_from_bom", fiducial, '(pad "" smd circle)'),
+        _bare("FID5", "Fiducial:Fiducial_1mm", "smd", fiducial),
+        _bare("G3", "Symbol:Logo", "exclude_from_bom"),
         _bare("TP2", "TestPoint:TestPoint_Loop", "through_hole", one),  # bought
         _bare("FID2", "Fiducial:Fiducial_1mm", "smd exclude_from_bom", '(pad "" smd circle)'),
         _bare("G2", "Symbol:Logo"),
@@ -175,6 +186,7 @@ def test_only_a_proven_tie_hole_fiducial_test_point_or_drawing_goes_without_a_mo
         _bare("U2", "Package:SOT-23", "", one, extra='(model "a.step" (hide yes))'),
         _bare("U3", "Package:SOT-23", "", one, extra='(model "")'),
         _bare("U4", "Package:SOT-23", "", one, extra='(model "a.step" (hide yes)) (model "b.step")'))
-    assert [r["reference"] for r in rows["no_model"]] == ["FID2", "G2", "TP2", "U1", "U2", "U3"]
+    named = ["FID2", "FID3", "FID4", "FID5", "G2", "G3", "H2", "J1", "NT2", "TP2", "TP3", "TP4", "TP5", "U1", "U2", "U3"]
+    assert [r["reference"] for r in rows["no_model"]] == named
     [line] = [text for text in _lines(parts) if "3D model" in text]
-    assert line.startswith("6 part(s)") and line.endswith("FID2, G2, TP2, U1, U2, U3")
+    assert line.startswith("16 part(s)") and line.endswith(", ".join(named))
