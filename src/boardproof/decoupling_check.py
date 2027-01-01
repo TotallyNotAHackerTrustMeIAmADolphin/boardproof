@@ -270,8 +270,8 @@ def check_decoupling_placement(
     """``board_root``: the raw tree of ``pcb_path`` when the caller has read it; it is only read. ``every``, when given,
     also gets the report with ``detail=True`` and every row, from the same run (issue 792). ``bulk_rule`` False: for a caller
     that was told which capacitors to judge; none is then taken as a bulk capacitor of another part. ``pins``, when given,
-    gets ``pins``: (IC, pad number, net) -> every measured capacitor as (gap, gap surely not exceeded, reference), bulk
-    ones too, ``bulk``: the bulk capacitors of another part, and ``unsure_nets``: the nets with a capacitor or pad that
+    gets ``pins``: (IC, pad number, net) -> the measured capacitors as (gap, gap surely not exceeded, reference), bulk
+    ones too, none that is not fitted; one not proven to go to ground only within the bound, with no sure gap; ``bulk``: the bulk capacitors of another part, and ``unsure_nets``: the nets with a capacitor or pad that
     was not measured (issue 924)."""
     src = Path(pcb_path)
     if not src.is_file():
@@ -390,6 +390,8 @@ def check_decoupling_placement(
         return outlines[id(p)]
 
     values = {raw_geometry.reference_of(node): fab_assembly.value_of(node) for node in nodes}
+    not_fitted = {raw_geometry.reference_of(node) for node in nodes
+                  for attr in [node.find("attr")] if attr is not None and "dnp" in [str(v) for v in attr.values]}
     served: dict[str, list[tuple[str, Any]]] = {}  # net -> the pads a bulk capacitor can belong to
     for ref, (_fp, pads) in by_ref.items():
         if _BULK_SERVED_REF.match(ref):
@@ -425,6 +427,8 @@ def check_decoupling_placement(
             continue
         for cpad, net in supply:  # each supply pad and its net is judged on its own
             cbox = outline(cpad, ref)
+            others = [other for p, other, _n in pads if p is not cpad and other != net]
+            to_ground = bool(others) and all(other and kinds[other][0] == "ground" for other in others)
             pairs = []
             sure_gaps: dict[int, float] = {}  # id(pair) -> the gap its copper surely does not exceed
             unmeasured: list[str] = []
@@ -455,7 +459,10 @@ def check_decoupling_placement(
                 sure_gaps[id(pairs[-1])] = round(sure_gap, 4) if math.isfinite(sure_gap) else math.inf
                 if gap <= max_pad_gap_mm < sure_gaps[id(pairs[-1])]:  # only then: the pair may be farther apart than the bound
                     pairs[-1]["outline_not_exact"] = True
-                seen[(ic_ref, ipad.number, net)].append((gap, sure_gaps[id(pairs[-1])], ref))
+                # Only a fitted capacitor from the supply to ground is proven to serve a pin. Any other fitted one within
+                # the bound may or may not (gap surely not exceeded: never), and one farther away is not this pin's.
+                if ref not in not_fitted and (to_ground or gap <= max_pad_gap_mm):
+                    seen[(ic_ref, ipad.number, net)].append((gap, sure_gaps[id(pairs[-1])] if to_ground else math.inf, ref))
             if unmeasured:
                 skipped.append({"reference": ref, "reason": "pad_copper_not_measured", "net": net, "details": sorted(set(unmeasured))})
                 if not pairs:

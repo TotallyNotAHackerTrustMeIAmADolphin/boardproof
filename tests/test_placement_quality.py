@@ -15,6 +15,7 @@ from mcp.server.mcpserver import MCPServer
 
 from boardproof import decoupling_check, placement_quality, write_layer
 from boardproof.toolsets import verification
+from tests import test_pad_shape_readers as shapes
 from tests import test_route_drc_refill_917 as route
 from tests.test_decoupling_check import BOARD, mutated
 
@@ -44,7 +45,7 @@ def test_a_rail_with_no_capacitor_at_all_is_a_finding(tmp_path: Path) -> None:
     board = tmp_path / "no_c1.kicad_pcb"
     write_layer.save(root, board)
     caps = placement_quality.block(board)["capacitors"]
-    assert caps["pins_with_no_capacitor_on_their_net"] == "1: U2.2"
+    assert caps["pins_with_no_capacitor_to_ground_on_their_net"] == "1: U2.2"
     assert caps["supply_pins_without_capacitor"] == 2
 
 
@@ -95,10 +96,10 @@ def test_the_worst_three_passives_and_no_supply_capacitor_among_them(monkeypatch
 def test_further_capacitors_of_a_served_rail_and_bulk_ones_of_another_part_are_not_too_far(monkeypatch: pytest.MonkeyPatch) -> None:
     block = _fake(monkeypatch, {
         ("U1", "1", "+3V3"): [(0.5, 0.5, "C1"), (30.0, 30.0, "C2")],
-        ("U1", "2", "+5V"): [(8.0, 8.0, "C3"), (9.0, 9.0, "C5"), (40.0, 40.0, "C4")],
-        ("U1", "3", "+5V"): [(0.4, 0.4, "C6"), (7.0, 7.0, "C3")],
+        ("U1", "2", "+5V"): [(5.0, 5.0, "C6"), (6.0, 6.0, "C4"), (8.0, 8.0, "C3"), (9.0, 9.0, "C5")],
+        ("U1", "3", "+5V"): [(0.4, 0.4, "C6")],
     }, bulk={"C4"})
-    assert block["capacitors"]["capacitors_too_far"] == 1 and block["capacitors"]["worst"] == ["C3 8.00 mm from U1.2"]  # not C5, the further one; C6 serves
+    assert block["capacitors"]["capacitors_too_far"] == 1 and block["capacitors"]["worst"] == ["C3 8.00 mm from U1.2"]  # C6 serves, C4 is bulk, C5 is further
 
 
 def test_a_board_that_cannot_be_read_has_no_counts(tmp_path: Path) -> None:
@@ -157,3 +158,74 @@ def test_the_sentence_about_routing_comes_with_findings_only(monkeypatch: pytest
     assert placement_quality.block(BOARD, route=True)["before_routing"] == placement_quality.BEFORE_ROUTING
     _fake(monkeypatch, {})
     assert "before_routing" not in placement_quality.block("x", route=True)
+
+
+def _footprint(root, ref: str):
+    return next(n for n in root.children if n.name == "footprint"
+                and any(c.name == "property" and list(c.values[:2]) == ["Reference", ref] for c in n.children))
+
+
+def _pad(footprint, number: str):
+    return next(c for c in footprint.children if c.name == "pad" and str(c.values[0]) == number)
+
+
+def _saved(root, tmp_path: Path) -> Path:
+    write_layer.save(root, tmp_path / "m.kicad_pcb")
+    return tmp_path / "m.kicad_pcb"
+
+
+@pytest.mark.parametrize("case", ["dnp", "unconnected-(C3-Pad2)", "/RESET"])
+def test_a_capacitor_that_is_not_proven_to_decouple_serves_no_pin(tmp_path: Path, case: str) -> None:
+    root = write_layer.load(BOARD)
+    c3 = _footprint(root, "C3")  # the one beside U1.4
+    if case == "dnp":
+        c3.find("attr").children.append(write_layer.symbol("dnp"))
+    else:
+        net = _pad(c3, "2").find("net")
+        write_layer.set_string(net, len(net.values) - 1, case)
+    caps = placement_quality.block(_saved(root, tmp_path))["capacitors"]
+    if case == "dnp":
+        assert caps["supply_pins_without_capacitor"] == 3
+    else:
+        assert caps["pins_not_judged"] == "1: U1.4" and caps["supply_pins_without_capacitor"] == 2
+
+
+@pytest.mark.parametrize("case", ["no_reference", "unnumbered_pad", "unmeasured_pad"])
+def test_the_check_names_the_nets_of_what_may_be_a_capacitor(tmp_path: Path, case: str) -> None:
+    root = write_layer.load(BOARD)
+    c1 = _footprint(root, "C1")
+    if case == "no_reference":
+        prop = next(c for c in c1.children if c.name == "property" and c.values[0] == "Reference")
+        write_layer.set_string(prop, 1, "")
+    elif case == "unnumbered_pad":
+        write_layer.set_string(_pad(c1, "1"), 0, "")
+    else:
+        shapes._replace_pad(root, "C1", "1", shapes._spec(shapes.TWICE))
+    seen: dict = {}
+    decoupling_check.check_decoupling_placement(_saved(root, tmp_path), pins=seen)
+    assert "/VBUS_F" in seen["unsure_nets"]
+
+
+def test_a_gap_of_the_passives_or_no_judged_pin_takes_none_found_away(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _fake(monkeypatch, {}, passives=(_row("R1", 2.0),))["not_checked"] == ["capacitors: no supply pin was judged"]
+    near = {("U1", "1", "VCC"): [(0.5, 0.5, "C1")]}
+    _fake(monkeypatch, near)
+    monkeypatch.setattr(placement_quality.passive_distance, "check_passive_distance", lambda *_a, **_k: {
+        "status": "incomplete", "passives": [_row("R1", 2.0)], "summary": {"coverage_gaps": ["not_measured"]}})
+    assert placement_quality.block("x")["not_checked"] == ["passives: not_measured"]
+
+
+@pytest.mark.parametrize("check", ["check_decoupling_placement", "check_passive_distance"])
+@pytest.mark.parametrize("fails", ["error", "raises"])
+def test_a_part_that_failed_is_named_as_not_checked(monkeypatch: pytest.MonkeyPatch, check: str, fails: str) -> None:
+    _fake(monkeypatch, {("U1", "1", "VCC"): [(0.5, 0.5, "C1")]}, passives=(_row("R1", 2.0),))
+
+    def broken(*_a, **_k):
+        if fails == "raises":
+            raise ValueError("no")
+        return {"status": "error", "reason": "no"}
+
+    module = placement_quality.decoupling_check if check.startswith("check_dec") else placement_quality.passive_distance
+    monkeypatch.setattr(module, check, broken)
+    block = placement_quality.block("x")
+    assert block["status"] == "incomplete" and len(block["not_checked"]) == 1

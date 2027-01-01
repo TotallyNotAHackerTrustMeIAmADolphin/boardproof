@@ -6,7 +6,7 @@ further capacitors of its rail stand. A capacitor is too far when it is the near
 that serve no other pin: a board with one such pin has at most one, not every bulk capacitor of the rail.
 
 The bound (3 mm) is wider than the 1.5 mm of ``check_decoupling_placement`` and a capacitor on the other side counts:
-measured on KiCad's demo boards, the narrow rule warns about well made boards (issue 924 holds the numbers). A part
+measured on KiCad's demo boards, the narrow rule warns about well made boards (numbers in the comments of issue 924). A part
 that could not be read is ``incomplete`` with its reason and holds no count, so nothing unknown reads as fine.
 """
 
@@ -24,9 +24,12 @@ NAMES = 5  # pins named of those that have no capacitor on their net, or are not
 
 BEFORE_ROUTING = "Placement is cheaper to repair before routing than after."
 FULL_LIST = f"check_decoupling_placement (max_pad_gap_mm={CAP_BOUND_MM:g}; default {decoupling_check.MAX_PAD_GAP_MM:g}), check_passive_distance"
-LIMITS = "Straight distances. Every U<n> pad on a supply net is a supply pin; only C<n> are capacitors, on either side."
+LIMITS = (
+    "Straight distances. Nets are read by name; every U<n> pad on a supply net is a supply pin. Only a fitted C<n> to "
+    "ground serves one, on either side. Supply-to-ground capacitors are judged against these pins only."
+)
 # gaps of check_decoupling_placement that speak of its rows per capacitor, which this block does not use
-_ROW_GAPS = ("bulk_capacitors_not_judged", "incomplete_rows", "nothing_checked")
+_ROW_GAPS = ("incomplete_rows", "nothing_checked")
 
 
 def _named(items: list[str]) -> str:
@@ -46,7 +49,7 @@ def _capacitors(path: str | Path, root: Any) -> tuple[dict, bool, list[str]]:
         return {"status": "incomplete", "reason": result["reason"]}, False, ["capacitors: the board was not checked"]
     judged = 0
     without: list[str] = []
-    bare: list[str] = []  # pins with no capacitor at all on their net
+    bare: list[str] = []  # pins with no fitted capacitor from their net to ground
     unjudged: list[str] = []
     pins: list[tuple[float, str, str]] = []  # gap, pin without a near capacitor, its nearest one
     serving = {cap for found in seen["pins"].values() for _gap, sure, cap in found if sure <= CAP_BOUND_MM}
@@ -78,7 +81,7 @@ def _capacitors(path: str | Path, root: Any) -> tuple[dict, bool, list[str]]:
         "capacitors_too_far": len(far),
         "worst": _worst(far),
         "worst_pins": _worst(pins),
-        **({"pins_with_no_capacitor_on_their_net": _named(bare)} if bare else {}),
+        **({"pins_with_no_capacitor_to_ground_on_their_net": _named(bare)} if bare else {}),
         **({"pins_not_judged": _named(unjudged)} if unjudged else {}),
     }
     gaps = [g for g in result["summary"]["coverage_gaps"] if g not in _ROW_GAPS]
