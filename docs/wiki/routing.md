@@ -4,6 +4,13 @@ Toolset: `routing`. Skill: [kicad-pcb](../../.claude/skills/kicad-pcb/SKILL.md).
 facts are in [docs/known-facts/routing.md](../known-facts/routing.md); the measured ladder results are in
 [docs/TESTING.md](../TESTING.md). A routing run is not done until [Done means PASS](done-means-pass.md).
 
+## By hand first
+
+The goal from the first track on: an aesthetic board, with tracks of one direction run together as bundles (checkable terms:
+[kicad-route-finishing](../../.claude/skills/kicad-route-finishing/SKILL.md), "The two goals"). Tracks are laid by hand, area by area,
+and `render_board_routing` shows each area before the next; a router gives a sketch or does the slow rest. The loop is in the
+[kicad-pcb](../../.claude/skills/kicad-pcb/SKILL.md) skill, items 3 to 3b.
+
 ## Inspecting a routing (in order)
 
 Before writing any script to inspect or finish a routing, use the existing read-only finders and views

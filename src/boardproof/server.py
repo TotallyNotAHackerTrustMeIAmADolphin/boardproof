@@ -52,9 +52,22 @@ INSTRUCTIONS = (
     "- Change a value and update the board: set_properties on the schematic, then propose_schematic_import "
     "with update_fields, confirm_schematic_import, and propose_apply_revision with confirm_apply_revision "
     "to put the new revision into the project.\n"
-    "- Route a board: propose_route_with_retry, confirm_route, verify_board. "
+    "- Autoroute a board (a sketch, or the slow rest): propose_route_with_retry, confirm_route, verify_board. "
     "load_toolset routing says in `routers` which router can run here.\n"
+    "Route by hand first, area by area, to an aesthetic board with tracks of one direction bundled: "
+    "load_toolset routing, diagnostics and verification, and look at a picture of each area before the next. "
+    "A router does not answer a request to route by hand.\n"
     "For anything else: list_toolsets, then load_toolset (it takes a list of names)."
+)
+
+
+# In the answer of load_toolset routing, which an agent reads before its first track (issue 922).
+HOW_TO_ROUTE = (
+    "Aim from the first track on at an aesthetic board with tracks of one direction bundled. Route by hand, area by "
+    "area: query_board_window, add_traces, pcb_run_drc (load_toolset verification), then render_board_routing "
+    "(load_toolset diagnostics), and open the picture before the next area. A router gives a sketch or does the slow "
+    "rest; it does not answer a request to route by hand. A picture shows how it looks, DRC and verify_board whether "
+    "it is right."
 )
 
 
@@ -1118,9 +1131,9 @@ def _register_all_toolsets(registry: ToolsetRegistry) -> None:
     else:
         registry.register(
             "routing",
-            "Track/via placement and a checkpointed Freerouting autorouting proposal (real local subprocess, review required before applying) -- no routing tool gives a verdict: only verify_board does; load_toolset says which router can run here",
+            "Routing by hand (add_traces, area by area; look with render_board_routing of the diagnostics toolset) and, as a sketch or for the slow rest, a checkpointed autorouting proposal (real local subprocess, review required before applying) -- no routing tool gives a verdict: only verify_board does; load_toolset says which router can run here",
             routing_toolset.build,
-            status=lambda: {"routers": routing_toolset.router_state()},
+            status=lambda: {"how_to_route": HOW_TO_ROUTE, "routers": routing_toolset.router_state()},
         )
 
     try:
