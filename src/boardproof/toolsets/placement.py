@@ -14,10 +14,11 @@ import dataclasses
 import logging
 import math
 import os
+import tempfile
 import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import shapely
 from mcp.server.mcpserver import MCPServer
@@ -646,6 +647,13 @@ _PLACE_KEYS = ("reference", "library_id", "x", "y", "rotation", "layer", "side",
 _SIDE_LAYER = {side: layer for layer, side in placement_anchor.SIDES.items()}
 
 
+def _picture_call(pcb_path: str, **more: str) -> dict:
+    """The call that draws ``pcb_path`` for a look at its placement. The folder is outside the project: a file written into the
+    project would make a pending proposal stale."""
+    folder = Path(tempfile.gettempdir()) / f"boardproof-placement-{Path(pcb_path).stem}"
+    return {"picture_call": {"tool": "render_board_placement", "arguments": {"pcb_path": pcb_path, "output_dir": str(folder), **more}}}
+
+
 def _footprint_file_name(library_id: str) -> str:
     """The library id an add from ``library_id`` writes: a ``.kicad_mod`` file's own name, else the id as given."""
     path = Path(library_id)
@@ -1038,9 +1046,52 @@ def build(mcp: MCPServer) -> list[str]:
             **(output_detail.listing("not_checked_against_outline", not_checked, True) if not_checked else {}),
             **({"edge_check": "not_checked: the board has no Edge.Cuts outline"} if area is None else {}),
             **output_detail.counted("rotation_kept", rotation_kept, full),
+            **(_picture_call(pcb_path) if placed or moved else {}),
             **({} if full else {"detail_note": "placed, moved and rotation_kept are counted only; " + output_detail.DETAIL_NOTE}),
             **(_written_frame(after_root) if placed or moved else frame),
         }
+
+    def render_board_placement(
+        pcb_path: str, output_dir: str, sides: list[Literal["front", "back"]] | None = None, nets: list[str] | None = None,
+        parts: list[str] | None = None, include_ground: bool = False, power_nets: list[str] | None = None,
+        regions: list[list[float]] | None = None, tile_mm: float | list[float] | None = None, tile_overlap_mm: float | None = None,
+        dpi: int | Literal["auto"] | None = None, compare_to: str | None = None, proposal: str | None = None, detail: bool = False,
+    ) -> dict:
+        """Render a picture to judge a placement: parts, lines between the pads, crossings, and what is far from its pin.
+
+        sides: "front", "back"; none: every side that has a part. nets, parts: names or patterns (*, ?) that pick the lines.
+        include_ground: also draw the ground lines. power_nets: more supply nets. regions: [x1, y1, x2, y2] in board-local mm.
+        tile_mm, tile_overlap_mm: draw the board in tiles. dpi: 50-2400 or "auto". compare_to: a second board.
+        proposal: the revision_token of propose_autoplacement or propose_placement_optimization. detail: the lists in full.
+
+        NOT a correctness check -- see verify_board for that.
+        """
+        from boardproof import placement_view
+
+        proposed_root = None
+        if proposal is not None:
+            _evict_stale_pending_placements()
+            entry = _PENDING_PLACEMENTS.get(proposal)  # only looked at: the token stays for the confirm
+            if entry is None:
+                return {"status": "incomplete", "ok": False, "code": "unknown_proposal", "reason": (
+                    "proposal is not the revision_token of a pending propose_autoplacement or propose_placement_optimization of this "
+                    "server (confirmed, expired after an hour, another tool's token, or none)")}
+            board_path, poses, _, state = entry
+            path = Path(pcb_path)
+            if not path.is_file() or not os.path.samefile(path, board_path):
+                return {"status": "incomplete", "ok": False, "code": "wrong_board", "reason": f"the proposal is for {board_path}, not {pcb_path}"}
+            if (stale := checkpoint.binding_refusal(path, state)) is not None:
+                return stale
+            try:
+                root = write_layer.load(path)
+                origin = _outline_frame(root)[0]["origin_mm"]
+                proposed_root = placement_anchor.posed_tree(path, {r: (_nm(x + origin[0]), _nm(y + origin[1]), a) for r, (x, y, a) in poses.items()}, root)
+            except Exception as exc:  # noqa: BLE001 - a proposal that cannot be posed is not drawn as the board
+                return {"status": "incomplete", "ok": False, "code": "proposal_not_drawn", "reason": f"the proposal cannot be posed: {exc}"}
+        return placement_view.render_board_placement(
+            pcb_path, output_dir, sides=sides, nets=nets, parts=parts, include_ground=include_ground, power_nets=power_nets,
+            regions=regions, tile_mm=tile_mm, tile_overlap_mm=tile_overlap_mm, dpi=dpi, compare_to=compare_to, detail=detail,
+            proposed_root=proposed_root)
 
     def move_reference_designators_to_layer(pcb_path: str, refs: list[str], layer: str, show_hidden: bool = False) -> dict:
         """Move a batch of footprints' reference-designator SILKSCREEN TEXT
@@ -1434,6 +1485,7 @@ def build(mcp: MCPServer) -> list[str]:
             "status": decoupling_copper.INCOMPLETE if decoupling_copper.damaged(copper) else "pending_confirmation",
             **copper,
             "revision_token": token,
+            **_picture_call(pcb_path, proposal=token),
             "proposed_positions": {ref: {"x": x, "y": y, "rotation": r} for ref, (x, y, r) in proposed.items()},
             "locked_skipped": locked_skipped,
             **left,
@@ -1651,6 +1703,7 @@ def build(mcp: MCPServer) -> list[str]:
             **collision,
             **copper,
             "revision_token": token,
+            **_picture_call(pcb_path, proposal=token),
             "changed": True,
             "proposed_positions": {r: {"x": x, "y": y, "rotation": a} for r, (x, y, a) in proposed.items()},
             "previous_positions": {r: {"x": round(by_ref[r].at[0] - origin[0], 6), "y": round(by_ref[r].at[1] - origin[1], 6),
@@ -1882,6 +1935,37 @@ def build(mcp: MCPServer) -> list[str]:
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
     mcp.add_tool(
+        render_board_placement,
+        name="render_board_placement",
+        description=(
+            "Render a picture to judge a PLACEMENT, as PNGs, one per board side: outline and cut-outs, keepouts, courtyards, pads, "
+            "references, pin 1 (a black dot on the pad numbered 1 or A1), without tracks and pours, on a millimetre grid with "
+            "figures at the edge. Positions are BOARD-LOCAL millimetres, the frame of place_footprints, so a place read off the "
+            "picture can be used as it is; the back side is seen from the front, not mirrored. The connections of each net are "
+            "straight lines, the shortest tree between its pads, routed or not: supply nets (by name, or power_nets) orange, "
+            "signals in other colours by net, dashed where one end is on the other side; ground (by name) is left out unless "
+            "include_ground or nets names it, and listed in ground_left_out. Marked in red: capacitors that "
+            "check_decoupling_placement flags and passives that check_passive_distance reports over its bound, with their "
+            "distances (those checks' own figures), and courtyard overlaps as place_footprints measures them. numbers: "
+            "crossings (lines of different nets that cut each other, counted on the board plane with both sides together; lines "
+            "that only touch or run along each other are not counted), length_mm, worst_by_length, worst_by_crossings; ground "
+            "counts in none of them. Fewer crossings and shorter lines tend to route better; they prove nothing. "
+            "sides picks front or back. nets and parts (names or * ? patterns) pick the lines, the numbers and the marks. "
+            "regions [x1, y1, x2, y2] (board-local mm) or tile_mm (a number or [width, height]) with tile_overlap_mm draw parts "
+            "of the board, as render_board_routing does (whose numbers are page mm, these are not); the numbers are those of "
+            "the whole choice, not of a region. dpi is 50-2400 or \"auto\" (default). "
+            "compare_to (a second board or revision) is drawn alike: compare gives its numbers, the difference (this minus the "
+            "other), moved, added and removed parts; moved parts have an orange box. proposal (the revision_token of "
+            "propose_autoplacement or propose_placement_optimization, with its pcb_path) draws the board as the proposal would "
+            "leave it, before it is confirmed, and compares it with the board as it is. "
+            "What cannot be read or judged makes the answer incomplete, with the pictures that could be drawn: not_read, "
+            "not_judged (why a check did not judge everything; no red mark proves nothing), pin_1_not_marked, not_drawn, "
+            "no_room_for_reference and no_room_for_distance per picture. The board is only read. Always returns "
+            "authoritative: false. It is no check and proves nothing about correctness. Only verify_board gives a verdict on the board."
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    mcp.add_tool(
         propose_decoupling_placement,
         name="propose_decoupling_placement",
         description=(
@@ -2048,6 +2132,7 @@ def build(mcp: MCPServer) -> list[str]:
         "score_part_rotations",
         "lock_footprints",
         "list_footprint_groups",
+        "render_board_placement",
         "propose_reference_text_placement",
         "confirm_reference_text_placement",
         "propose_connector_pin_labels",
