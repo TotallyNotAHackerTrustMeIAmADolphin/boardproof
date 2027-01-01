@@ -73,7 +73,7 @@ def test_the_items_of_the_pre_order_check_share_one_tree_and_only_read_it(ordere
     assert shared["items"]["decoupling_distance"]["left_out_by_caller"] and shared["items"]["revision_marking"]["on_silkscreen"] == "named"
     monkeypatch.setattr(poc, "_shared_tree", lambda *_a: (None, False))  # each item reads the file itself, as before issue 687
     alone = _order(ordered, tmp_path / "o2")
-    assert texts[text] == 1 + 18  # issue 782 added vias_in_pads (its fab choice and its check) and schematic_check (model paths); 803 the edge measure and tell_the_owner; 860 copper_weight; 864 fab_limits (its fab choice and its measurement)
+    assert texts[text] == 1 + 20  # issue 912 added part_review and 913 polarity; issue 782 added vias_in_pads (its fab choice and its check) and schematic_check (model paths); 803 the edge measure and tell_the_owner; 860 copper_weight; 864 fab_limits (its fab choice and its measurement)
     assert json.dumps(alone["items"]).replace("o2", "o1") == json.dumps(shared["items"])
 
 
