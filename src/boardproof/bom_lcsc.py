@@ -745,7 +745,8 @@ def check_bom(
                          for row in field_check.disagreements(unit_props) if row["group"] == field_check.MAKER_NUMBER]
             if state == "conflict":
                 findings.append({"severity": "error", "code": "lcsc_conflict",
-                                 "message": f"two different LCSC numbers or values: {fields_read}; none is used until the fields agree"})
+                                 "message": f"two different LCSC numbers or values: {fields_read}; none is used until the fields agree"
+                                             + (f"; {field_check.VARIABLE_NOTE}" if "${" in str(fields_read) else "")})
             elif state != "ok":
                 msg = {"missing": "the symbol has no LCSC number", "blank": "the LCSC property is blank",
                        "placeholder": "the LCSC property is the placeholder ~",

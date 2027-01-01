@@ -184,6 +184,10 @@ ORDER_GROUPS = ((ORDER_NUMBER, (*LCSC_ALIASES, "Supplier Part")), (MAKER_NUMBER,
 _LCSC_NUMBER = re.compile(r"C[0-9]+")
 
 
+VARIABLE_NOTE = ("a value holds a text variable that was not resolved here, so whether these name one part is not known: "
+                 "write the literal number")
+
+
 def compare_value(value: Any) -> str:
     """A field value as two of them are compared: without case and spaces; KiCad's placeholder ~ is empty."""
     text = "".join(str(value or "").split()).casefold()
@@ -218,8 +222,7 @@ def disagreements(units: list[dict[str, str]]) -> list[dict[str, Any]]:
         if len({compare_value(v) for values in seen.values() for v in values}) > 1:
             row = {"group": group, "fields": {name: " | ".join(values) for name, values in seen.items()}}
             if any("${" in v for values in seen.values() for v in values):
-                row.update(variable_not_resolved=True, note="a value holds a text variable that was not resolved here, so "
-                                                            "whether these name one part is not known")
+                row.update(variable_not_resolved=True, note=VARIABLE_NOTE)
             found.append(row)
     return found
 
@@ -268,22 +271,6 @@ def _orders(names: Any) -> bool:
     return any(str(n).casefold() in known for n in names)
 
 
-def parts_on_sheet(sch_path: str) -> tuple[list[tuple[str, str, dict[str, str]]], str]:
-    """``parts_of_project``'s rows of one sheet file, under every reference its symbols have; for a write that refuses a
-    part with units on two sheets."""
-    rows: list[tuple[str, str, dict[str, str]]] = []
-    try:
-        for node in write_layer.load(sch_path).find_children("symbol"):
-            if node.find_children("lib_id"):
-                refs = [sheet_editing._ref(node)] + [r.get_string(0) for i in node.find_children("instances")
-                                                     for p in i.find_children("project") for u in p.find_children("path")
-                                                     for r in u.find_children("reference")]
-                rows += [(ref, sheet_editing._uuid(node), _props(node)) for ref in dict.fromkeys(refs)]
-    except Exception as exc:  # noqa: BLE001 -- after a write: a read that fails is said, never read as agreement
-        return rows, f"the sheet could not be read: {sheet_authoring.why_of(exc)}"
-    return rows, ""
-
-
 def parts_of_project(sch_path: str, root_sch: str | None = None) -> tuple[list[tuple[str, str, dict[str, str]]], str]:
     """(reference, uuid, properties) of every symbol node of the project, and why not all of them were read ("" when all were).
     A sheet that no project holds is read by itself."""
@@ -315,14 +302,9 @@ def parts_by_reference(rows: list[tuple[str, str, dict[str, str]]]) -> dict[str,
     return parts
 
 
-def notice_after_write(result: dict[str, Any], sch_path: str, root_sch: str | None = None,
-                       touched: dict[str, dict[str, Any]] | None = None, one_sheet: bool = False) -> dict[str, Any]:
-    """``result`` of a tool that wrote symbol fields, led by the disagreements of the parts it wrote (issue 930). ``touched``:
-    reference or uuid -> the fields the call set on it ({} when it does not say); None: every part. ``one_sheet``: the parts
-    have all their units on ``sch_path``, so no project is looked for again. Nothing is changed."""
-    if not result.get("ok", result.get("status") == "ok") or result.get("written") is False or result.get("dry_run"):
-        return result
-    rows, unread = parts_on_sheet(sch_path) if one_sheet else parts_of_project(sch_path, root_sch)
+def notice_of(rows: list[tuple[str, str, dict[str, str]]], touched: dict[str, dict[str, Any]] | None) -> dict[str, Any]:
+    """The keys a writing tool puts first for ``rows`` (``parts_of_project``'s). ``touched``: reference or uuid -> the
+    fields the call set on it ({} when it does not say); None: every part."""
     written: dict[str, dict[str, str]] = {}
     chosen = set()
     for ref, uuid, _ in rows:
@@ -334,8 +316,17 @@ def notice_after_write(result: dict[str, Any], sch_path: str, root_sch: str | No
                 chosen.add(ref)
                 written.setdefault(ref, {}).update(
                     {n: str(v.get("value", "") if isinstance(v, dict) else v) for n, v in (fields or {}).items()})
-    parts = parts_by_reference([row for row in rows if row[0] in chosen])
-    notice = order_notice(parts, written)
+    return order_notice(parts_by_reference([row for row in rows if row[0] in chosen]), written)
+
+
+def notice_after_write(result: dict[str, Any], sch_path: str, root_sch: str | None = None,
+                       touched: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """``result`` of a tool that wrote symbol fields, led by the disagreements of the parts it wrote (issue 930;
+    ``touched`` as in ``notice_of``). Nothing is changed."""
+    if not result.get("ok", result.get("status") == "ok") or result.get("written") is False or result.get("dry_run"):
+        return result
+    rows, unread = parts_of_project(sch_path, root_sch)
+    notice = notice_of(rows, touched)
     if unread:
         notice["order_field_check_incomplete"] = f"not every order-number field was compared: {unread}"
     return {**notice, **result}

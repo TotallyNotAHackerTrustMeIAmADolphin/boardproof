@@ -38,7 +38,6 @@ EXEMPT = {
     "verify_board": "the gate: its netlist count guard answers INCOMPLETE for parts of further sheets, never PASS",
     **dict.fromkeys(("pin_rule_baseline",), "pins rules; the netlist behind its warnings is kicad-cli's"),
     **dict.fromkeys(("confirm_board_rules", "confirm_input_preparation", "confirm_pour_step", "propose_via_reduction"), _GATE),
-    "export_manufacturing_package": "no BOM for such a project (the netlist holds parts the tree does not place), and says so",
     **dict.fromkeys(("compare_spice_netlist", "check_net_voltage_limits", "propose_rename_project", "confirm_rename_project"), _REFUSES),
     "check_schematic_style": "names the further sheets as not read (sheet_style._other_roots)",
     "check_schematic_readability": "names the further sheets as not read (sheet_style._other_roots)",

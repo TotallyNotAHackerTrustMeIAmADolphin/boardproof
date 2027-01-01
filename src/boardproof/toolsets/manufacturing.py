@@ -54,7 +54,7 @@ from typing import Annotated, Any, Literal
 from mcp.server.mcpserver import Context, MCPServer
 from pydantic import Field
 
-from boardproof import bom_lcsc, export_checks, fab_assembly, field_check, kicad_cli, order_report, owner_report, rule_files, write_layer
+from boardproof import bom_lcsc, export_checks, fab_assembly, field_check, kicad_cli, order_report, owner_report, rule_files, whole_sheets, write_layer
 from boardproof.kicad_cli import ensure_kicad_cli_on_path
 from boardproof.owner_report import Said
 
@@ -489,12 +489,17 @@ def _bom_from_root(
             nothing[item.reference] = f"nothing to fit: {kind}, without a part number"
     listed = [i for i in items if not (i.is_virtual or i.dnp)]
     by_lcsc = fab_family == "jlcpcb"  # only JLCPCB's assembler is known to order by the LCSC number
-    stop, maker_only = _disagreeing(tree, comps, [i for i in listed if i.in_bom], overrides, by_lcsc)
+    stop, maker_only, not_compared = _disagreeing(tree, [i for i in listed if i.in_bom], overrides, by_lcsc)
+    if not_compared:
+        return _Bom(tree_report=report, report={"parts_not_compared": sorted(not_compared)}, items=items, nothing=nothing, error=Said(
+            "BOM not produced: order fields not compared for " + "; ".join(f"{r}: {why}" for r, why in sorted(not_compared.items())),
+            owner=f"no parts list: order fields not compared for {', '.join(sorted(not_compared))}"))
     if stop:
         go_on = _go_on(stop, by_lcsc)
-        said = "; ".join(f"{r['reference']} ({r['group']}): " + ", ".join(f"{n}={v}" for n, v in r["fields"].items()) for r in stop)
+        said = "; ".join(f"{r['reference']} ({r['group']}{', variable_not_resolved' if r.get('variable_not_resolved') else ''}): "
+                         + ", ".join(f"{n}={v}" for n, v in r["fields"].items()) for r in stop)
         return _Bom(tree_report=report, report={"order_field_disagreements": stop, "go_on": go_on}, items=items, nothing=nothing, error=Said(
-            f"BOM not produced: fields of one part name different parts: {said}. To go on: {go_on}",
+            f"BOM not produced: fields of one part name different parts or hold an unresolved variable: {said}. To go on: {go_on}",
             owner="no parts list: fields of one part name different parts"))
     # Issue 799: every BOM number that the schematic does not hold, also one that fills an empty field.
     from_override = [{"reference": i.reference, "override": i.lcsc, "schematic": in_schematic[i.reference]}
@@ -530,39 +535,41 @@ def _bom_from_root(
     return _Bom(path=path, tree_report=report, report=summary, items=items, nothing=nothing)
 
 
-def _disagreeing(tree: Any, comps: list[dict], listed: list[Any], overrides: dict[str, str],
-                 by_lcsc: bool) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Issue 930: ``(stop, warn)``, the disagreements of the BOM's parts (``listed``), over the fields of the netlist and of
-    every unit on the sheets (the netlist holds one unit's). ``warn``: maker numbers that differ where the assembler orders
-    by the order number (``by_lcsc``) and the part has a C<digits> one. An override settles the order number of its part."""
+def _disagreeing(tree: Any, listed: list[Any], overrides: dict[str, str], by_lcsc: bool,
+                 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, str]]:
+    """Issue 930: ``(stop, warn, not_compared)`` for the BOM's parts (``listed``). The raw texts of every unit on the sheets
+    are compared, nothing else. ``warn``: maker numbers that differ where the assembler orders by the order number
+    (``by_lcsc``) and the part has a C<digits> one. ``not_compared``: reference -> why. A text variable that is a number of
+    the BOM is a stop unless the BOM's own value is resolved. An override settles the order number of its part."""
     parts: dict[str, list[dict[str, str]]] = {i.reference: [] for i in listed}
-    for comp in comps:
-        if comp["ref"] in parts:
-            parts[comp["ref"]].append(comp["fields"])
-    for _rel, rows in field_check._walk(tree):
+    project = whole_sheets.read_project(tree)
+    for _rel, rows in field_check._walk(project.tree):
         for symbol in rows:
             for reference in set(symbol.refs) & set(parts):
                 parts[reference].append(field_check._props(symbol.node))
-    # The netlist holds the text KiCad reads for a variable; a sheet holds the variable. Where the sheets have one text
-    # with a variable under a field name, the netlist's value stands for it; two such texts stay and are refused.
-    read = {c["ref"]: {k.casefold(): v for k, v in c["fields"].items()} for c in comps if c["ref"] in parts}
-    for reference, units in parts.items():
-        texts: dict[str, set[str]] = {}
-        for props in units[1:]:
-            for name, value in props.items():
-                if "${" in value:
-                    texts.setdefault(name.casefold(), set()).add(value)
-        parts[reference] = units[:1] + [
-            {k: read[reference][k.casefold()] if len(texts.get(k.casefold(), ())) == 1 and "${" in v and k.casefold() in read[reference]
-             else v for k, v in props.items()} for props in units[1:]]
+    not_compared = {ref: "no symbol with this reference was found on the sheets" for ref, units in parts.items() if not units}
+    if project.not_read:
+        not_compared = {ref: not_compared.get(ref, project.unread_reason) for ref in parts}
     order_names = {n.casefold() for n in field_check.ORDER_GROUPS[0][1]}
     for reference in set(overrides) & set(parts):
         parts[reference] = [{k: v for k, v in props.items() if k.casefold() not in order_names} for props in parts[reference]]
     numbered = {i.reference for i in listed if bom_lcsc.LCSC_RE.match(i.lcsc)}
     found = field_check.disagreement_rows(parts)
     ordered = {r["reference"] for r in found if r["group"] == field_check.ORDER_NUMBER}
-    warn = [r for r in found if r["group"] == field_check.MAKER_NUMBER and by_lcsc and r["reference"] in numbered - ordered]
-    return [r for r in found if r not in warn], warn
+    warn = [r for r in found if r["group"] == field_check.MAKER_NUMBER and by_lcsc and r["reference"] in numbered - ordered
+            and not r.get("variable_not_resolved")]
+    stop = [r for r in found if r not in warn]
+    for item in listed:
+        units = parts[item.reference]
+        for (group, names), number in zip(field_check.ORDER_GROUPS, (item.lcsc, item.mpn), strict=True):
+            known = {n.casefold() for n in names}
+            texts = {k: v for props in units for k, v in props.items() if k.casefold() in known and "${" in v}
+            # KiCad resolves a variable per unit, and the netlist holds one unit's: only a part of one unit is proven
+            unresolved = "${" in number or (texts and (not number or len(units) > 1))
+            if unresolved and not any(r["reference"] == item.reference and r["group"] == group for r in stop):
+                stop.append({"reference": item.reference, "group": group, "fields": texts or {"value": number},
+                             "variable_not_resolved": True, "note": field_check.VARIABLE_NOTE})
+    return stop, [r for r in warn if r not in stop], not_compared
 
 
 def _go_on(stop: list[dict[str, Any]], by_lcsc: bool) -> str:

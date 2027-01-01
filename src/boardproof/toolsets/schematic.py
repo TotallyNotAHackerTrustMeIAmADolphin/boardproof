@@ -4981,8 +4981,7 @@ def build(mcp: MCPServer) -> list[str]:
                                                detail=detail)
         if dry_run or not result.get("ok"):
             return result
-        return field_check.notice_after_write(result, sch_path, root_sch, {r.get("reference") or r.get("uuid"): {} for r in replacements},
-                                              one_sheet=True)
+        return field_check.notice_after_write(result, sch_path, root_sch, {r.get("reference") or r.get("uuid"): {} for r in replacements})
 
     def refresh_lib_symbols(
         sch_path: str, lib_ids: list[str] | None = None, allow_connectivity_change: bool = False,
@@ -5160,14 +5159,18 @@ def build(mcp: MCPServer) -> list[str]:
         """
         from boardproof import field_check, sheet_editing
 
+        symbols: list = []
         result = sheet_editing.set_properties(sch_path, items, root_sch, allow_connectivity_change=allow_connectivity_change, dry_run=dry_run,
-                                              standalone=standalone, detail=detail)
+                                              standalone=standalone, detail=detail, seen=symbols)
         if dry_run or not result.get("ok"):
             return result
         touched = {i.get("reference") or i.get("uuid"): i.get("set") or {} for i in items}
         if not any(field_check._orders(fields) for fields in touched.values()):
             return result
-        return field_check.notice_after_write(result, sch_path, root_sch, touched, one_sheet=True)
+        notice = field_check.notice_of(symbols, touched)
+        if result.get("part_checked_standalone"):
+            notice["order_field_check_incomplete"] = "only this sheet was read: fields of units on other sheets were not compared"
+        return {**notice, **result}
 
     def set_symbol_flags(
         sch_path: str, items: list[dict], allow_connectivity_change: bool = False, dry_run: bool = False,
