@@ -6137,9 +6137,8 @@ def build(mcp: MCPServer) -> list[str]:
 
         Errors (severity error, in counts; they make passed false): symbol_overlap, text_overlap (text boxes are estimates),
         wire_not_orthogonal, wire_off_grid (1.27 mm), net_unlabelled_between_blocks (a long net with no label),
-        value_not_visible, model_name_not_visible. Warnings (do not change passed, fix them too): label_only_wiring (most
-        connected pins are joined by a label and no wire, many to a near pin: draw the wires) and poor_page_use (a page
-        larger than A4, mostly empty).
+        value_not_visible, model_name_not_visible. One warning (does not change passed, fix it too): label_only_wiring (most
+        connected pins are joined by a label and no wire, many to a near pin: draw the wires).
 
         status incomplete and passed false as soon as anything cannot be read or is not compared (not_measured: a missing or
         unreadable sheet, a text variable, a text box, table or image, an unknown item). not_checked names what no rule looks

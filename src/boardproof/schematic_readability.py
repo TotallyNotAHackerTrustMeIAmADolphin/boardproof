@@ -45,18 +45,17 @@ The rules (``RULES``), each reported per offender with its sheet, a position and
     A symbol carries a simulation model name (``Sim.Name`` or ``Spice_Model``) that is shown
     neither by that property nor by a visible Value with the same text.
 
-Two further findings are warnings (``WARNING_RULES``, issue 923): they never change ``passed``.
+One further finding is a warning (``WARNING_RULES``, issue 923): it never changes ``passed``.
 
 ``label_only_wiring``
     A "connected pin" is a pin of a part (not a power symbol, not on a supply net) that a wire or a label name joins to a pin of
     another part on the same sheet. It is "by label" when no wire does, and "near" when such a pin is at most
     ``LABEL_NEAR_MM`` away (Manhattan; the file holds no blocks, so distance stands for "the same block"). The sheet is warned
     with at least ``LABEL_MIN_PINS`` connected pins, ``LABEL_SHARE`` of them by label and ``LABEL_NEAR_SHARE`` of them near.
-``poor_page_use``
-    The page is larger than A4 and the box around symbols, sheet symbols, wires, labels and texts is under
-    ``PAGE_SHARE`` of the page.
 
-The limits were set on KiCad's demo sheets and this repository's schematics (numbers in issue 923). ``passed`` is: no
+There is no finding on page use: no limit separates good from bad (KiCad's demo ``level_shifter_x8`` uses 3.7 % of A3).
+
+The limit was set on KiCad's demo sheets and this repository's schematics (numbers in issue 923). ``passed`` is: no
 violation, and nothing the checker could not read or does not compare (``not_measured``). Run
 ``python -P -m boardproof.schematic_readability <root.kicad_sch | directory>``; the tool is ``check_schematic_readability``.
 """
@@ -84,12 +83,11 @@ RULES = (
     "model_name_not_visible",
 )
 
-WARNING_RULES = ("label_only_wiring", "poor_page_use")
+WARNING_RULES = ("label_only_wiring",)
 LABEL_NEAR_MM = 50.8
 LABEL_MIN_PINS = 10
 LABEL_SHARE = 0.8
 LABEL_NEAR_SHARE = 0.4
-PAGE_SHARE = 0.10
 NOT_CHECKED = (
     "pin names and numbers, texts inside a library symbol and sheet pin names (find_overlaps reads pin texts)",
     "graphic lines and shapes, buses and no-connect markers",
@@ -169,7 +167,7 @@ class SheetReport:
     wires: int
     warnings: tuple[Violation, ...] = ()
     not_measured: tuple[str, ...] = ()  # why the sheet is not judged whole
-    measured: dict[str, Any] = field(default_factory=dict)  # the figures behind the two warnings
+    measured: dict[str, Any] = field(default_factory=dict)  # the figures behind the warning
 
     @property
     def passed(self) -> bool:
@@ -974,31 +972,6 @@ def _label_wiring(sheet: _Sheet) -> tuple[list[Violation], dict[str, Any]]:
         sheet.name, min(at for _ref, at in near), refs)], figures
 
 
-def _page_use(sheet: _Sheet, root: Any) -> tuple[list[Violation], dict[str, Any], list[str]]:
-    """``poor_page_use`` (module docstring): warnings, figures, what could not be measured."""
-    from boardproof import sheet_extents
-
-    page = sheet_extents.page_size_mm(root)
-    if page is None:
-        return [], {}, ["the paper size cannot be read"]
-    points = [p for wire in sheet.wires for p in wire] + sheet.labels
-    for box in [b.box for b in sheet.bodies if b.box is not None] + [t.box for t in sheet.texts]:
-        points += [box[:2], box[2:]]
-    used = _bbox(points)
-    if used is None:
-        return [], {"page_mm": list(page)}, []
-    share = (used[2] - used[0]) * (used[3] - used[1]) / (page[0] * page[1])
-    figures = {"page_mm": list(page), "page_share": round(share, 3)}
-    a4 = sheet_extents.PAPER_MM["A4"]
-    if page[0] * page[1] <= a4[0] * a4[1] + 1 or share >= PAGE_SHARE:
-        return [], figures, []
-    return [Violation(
-        "poor_page_use",
-        f"the drawing covers {share:.1%} of a {_fmt(page[0])} x {_fmt(page[1])} mm page {_fmt_box(used)}; choose a smaller "
-        f"paper (set_paper) or spread the blocks over the page",
-        sheet.name, (used[0], used[1]))], figures, []
-
-
 # ---------------------------------------------------------------------------------------------
 # Entry points
 # ---------------------------------------------------------------------------------------------
@@ -1031,9 +1004,8 @@ def check_sheet(
     ]
     violations.sort(key=lambda v: (RULES.index(v.rule), v.at_mm or (0.0, 0.0), v.message))
     wiring, figures = _label_wiring(model)
-    page, page_figures, page_gaps = _page_use(model, root)
-    return SheetReport(label, tuple(violations), len(model.bodies), len(model.wires), tuple(wiring + page),
-                       tuple(model.gaps + page_gaps), {**figures, **page_figures})
+    return SheetReport(label, tuple(violations), len(model.bodies), len(model.wires), tuple(wiring),
+                       tuple(model.gaps), figures)
 
 
 def check_project(root: str | Path, **options: Any) -> ProjectReport:
