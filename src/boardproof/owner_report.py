@@ -614,6 +614,7 @@ _ITEMS: dict[str, tuple[str, str]] = {
     "revision_marking": ("Revision marking", "one revision of the board may be taken for another"),
     "order_files": ("Order files", "they are what the fab would build"),
     "order_files_match": ("Order files compared with the board", "other files would give another board"),
+    "part_review": ("Parts to look at", "a part may be missing from the assembled board or have the wrong value"),
 }
 
 

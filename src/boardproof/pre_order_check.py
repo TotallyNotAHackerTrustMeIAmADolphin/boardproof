@@ -13,6 +13,8 @@ It calls the existing checks and has no second version of any of them:
   gate run, and the edge row of ``compare_to_profile`` (is the board's own rule as strict as the fab's figure).
 * ``order_files``: ``export_manufacturing_package`` into ``output_dir``.
 
+* ``part_review``: ``part_review.review`` (a value that stands out, parts marked not to be placed; issue 912).
+
 New here are ``revision_marking`` (the title block revision against the silkscreen and the file names) and
 ``order_files_match`` (the fresh order files against existing ones).
 
@@ -47,7 +49,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from boardproof import (
-    bom_lcsc, checkpoint, copper_edge, decoupling_check, gate_state, kicad_cli, muted_checks, order_file_shift, order_report, owner_report, pad_vias, raw_geometry, silk_minimums, title_block, write_layer,
+    bom_lcsc, checkpoint, copper_edge, decoupling_check, gate_state, kicad_cli, muted_checks, order_file_shift, order_report, owner_report, pad_vias, part_review, raw_geometry, silk_minimums, title_block, write_layer,
 )
 from boardproof import verify_board as gate
 from boardproof.manufacturing_profiles import fab_measure
@@ -59,7 +61,7 @@ from boardproof.owner_report import Said
 
 STATES = ("not_applicable", "no_findings", "warnings", "incomplete", "findings")  # best to worst
 ITEMS = ("board_gate", "schematic_check", "vias_in_pads", "bom_fields", "silkscreen_minimums", "decoupling_distance", "copper_to_edge", "fab_limits",
-         "revision_marking", "order_files", "order_files_match")
+         "revision_marking", "order_files", "order_files_match", "part_review")
 MAY_NOT_APPLY = ("schematic_check", "vias_in_pads", "decoupling_distance", "order_files_match")
 RENAMED = ("bom", "placement")  # the keys of order_file_names, as the export's result names the files
 
@@ -1168,6 +1170,11 @@ def _collected(export: dict[str, Any]) -> dict[str, Any]:
         return collect(Path(scratch))
 
 
+def _part_review(board: Any, export: dict[str, Any], detail: bool) -> dict[str, Any]:
+    parts, rows = part_review.review(board, export)
+    return _judged(parts, **{k: v for name, found in rows.items() for k, v in listing(name, found, detail).items()})
+
+
 def _just_written(pcb: Path, out: Path) -> dict[str, Any]:
     """The order files of the export that runs this check were written from this board; other order files in the project
     were compared with nothing."""
@@ -1392,6 +1399,7 @@ def run_pre_order_check(
                 "order_files_match": step("order_files_match", _guarded(lambda: _order_files_match(
                     order_files_dir, pcb, order_files, fresh, declared.get("order_files_match"), detail, order_file_names)
                     if exported is None else _just_written(pcb, out))),
+                "part_review": step("part_review", _guarded(lambda: _part_review(own_board(), export, detail))),
             }
 
         short = build_items(False, _guarded(lambda: grade(False))) if also_short else {}
