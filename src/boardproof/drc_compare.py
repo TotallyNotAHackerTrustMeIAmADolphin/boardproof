@@ -29,6 +29,7 @@ from typing import Any
 
 from boardproof import checkpoint
 from boardproof.drc_limits import counts_of, list_limit
+from boardproof.raw_geometry import _as_one
 
 SECTIONS = ("violations", "unconnected_items")
 
@@ -250,12 +251,6 @@ def _uuids(root: Any) -> tuple[set[str], set[str]]:
 
 def shared_uuid(root: Any, uid: str) -> bool:
     return _as_one(uid) in _uuids(root)[1]
-
-
-def _as_one(uid: str) -> str:
-    """One form for the spellings KiCad reads as the same uuid: capitals, braces, no dashes, up to eight digits for the end of an
-    otherwise zero one."""
-    return uid.strip("{}").replace("-", "").lower().rjust(32, "0")
 
 
 def _digest_without_project(pcb: Path, report: dict) -> str:
