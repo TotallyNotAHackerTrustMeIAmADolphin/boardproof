@@ -6,13 +6,15 @@ schematic edit of that fixture cannot (a GND pin that gets its own net); one tes
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 
 import pytest
+from mcp.client.client import Client
 
 from boardproof import raw_geometry, write_layer
 from boardproof import schematic_import as si
+from boardproof.server import build_server
+from tests import _kicad_faults as faults
 from tests._fixture_copy import copy_fixture
 from tests.test_import_conflicting_copper import _node
 from tests.test_import_net_rename import _relabel_first
@@ -46,7 +48,7 @@ def _moved(moves: dict[tuple[str, str], str]):
                                 SExp.list("name", write_layer.string(name)))
                 nets.append(net)
             net.append(node)
-        out.write_text(tree.to_string(), encoding="utf-8")
+        faults.write_unchecked(tree, out)  # the netlist export, not a design file
         return Netlist.load(out)
 
     return export
@@ -214,7 +216,7 @@ def test_a_split_by_a_sheet_edit_agrees_with_the_netlist(rev: Path, tmp_path: Pa
 def _elsewhere(rev: Path, tmp_path: Path) -> Path:
     """A copy of the project's sheets in another folder, with one LED_A label renamed there."""
     other = tmp_path / "other"
-    shutil.copytree(rev.parent, other)
+    copy_fixture(rev.parent, other)
     _edit_sch(other, _relabel_first("LED_A", "LED_X"))
     return other / f"{NAME}.kicad_sch"
 
@@ -247,3 +249,10 @@ def test_replace_footprints_with_another_schematic_is_refused(rev: Path, tmp_pat
     sch = _elsewhere(rev, tmp_path)
     result = si.propose_schematic_import(rev, sch, output_dir=tmp_path / "out2", replace_footprints=True)
     assert result["status"] == "error" and "leave schematic_path out" in result["reason"], result
+
+
+@pytest.mark.asyncio
+async def test_both_tool_texts_say_how_a_split_is_treated() -> None:
+    async with Client(build_server(), mode="auto") as client:
+        tools = {t.name: t.description for t in (await client.list_tools()).tools}
+    assert all(si.SPLIT_SENTENCE in tools[name] for name in ("propose_schematic_import", "confirm_schematic_import"))

@@ -209,6 +209,17 @@ DIFFERENCES_SENTENCE = (
     "as brought only when every library pad of its number has it). A library table entry "
     "that cannot be resolved blocks, naming its path variable."
 )
+# Issue 928: a split whose net goes on, and which schematic the confirm reads.
+SPLIT_SENTENCE = (
+    "A pad that leaves a net which another pad on the board keeps gets its new net, and that net keeps its name and copper. "
+    "Only such a pad keeps its old net where a track, arc or via on another net than its new one touches it or is not proven "
+    "clear of it, where its geometry is not read, or where something besides pads, tracks, vias and zones names the old net: "
+    "pads_held lists it with why and the items; delete them (propose_track_window_clear, propose_via_edits, "
+    "confirm_track_edit) and propose again. Refused for a net with copper: a split in which no pad stays, a merge, a swap. "
+    "The import keeps the stored zone fill: where a pad changes its net and no copper moves with it, zones_to_refill lists "
+    "every copper zone (propose_zone_refill, confirm_zone_refill). The confirm reads the schematic the proposal named and "
+    "refuses a changed or missing one; replace_footprints needs the board's own."
+)
 # Issue 431: the opt-in removal of the copper a swap would leave across the pads.
 COPPER_SENTENCE = (
     "remove_conflicting_copper=true (only with replace_footprints; default false) lists in conflicting_copper every "
@@ -3014,10 +3025,10 @@ def _build_inner(
     _sync_fields(board._sexp, plan, sync["targets"], sync["remove_extra"])
     _sync_sheets(board._sexp, plan["sheet_links"])
     kept_back = _held_nodes(board._sexp, plan)
-    held_nets = [(pad, copy.deepcopy(pad.find("net"))) for pad in kept_back]
+    held_nets = [(pad, copy.deepcopy(raw_geometry.child(pad, "net"))) for pad in kept_back]
     stats = board.assign_nets_from_netlist(plan["netlist"])
     for pad, net in held_nets:  # issue 928: a held pad keeps the (net ...) it had
-        now = pad.find("net")
+        now = raw_geometry.child(pad, "net")
         pad.children[pad.children.index(now)] = net
     _set_pin_data(board._sexp, plan["netlist"])
     _rename_copper(board._sexp, plan["net_map"])
@@ -3623,7 +3634,8 @@ def _broken_problem(
                 continue
             apart = " and ".join(", ".join(part) for part in parts)
             through = f" (they were joined in a group that held {', '.join(held)})" if held else ""
-            hint = f"; propose again with accept_broken_by={refs} if that is meant" if refs and set(refs) <= swapped else ""
+            hint = (f"; propose again with accept_broken_by={refs} if that is meant" if refs and set(refs) <= swapped else
+                    "; join those pads with add_traces first, then run propose_schematic_import again")
             return (f"net {net!r}: pads that were joined are not any more: {apart}{through}{hint}",
                     f"DRC unconnected {net}", "joined", parts)
     return None
