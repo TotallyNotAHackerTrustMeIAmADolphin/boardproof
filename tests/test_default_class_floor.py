@@ -202,6 +202,7 @@ def test_which_attempts_follow_a_rerun_and_which_one_wins(
     monkeypatch.setattr(krt, "run_kicad_routing_tools", run)
     monkeypatch.setattr(krt, "route_delta", lambda *_a: {
         "trace_specs": [], "via_specs": [], "removed_segment_count": 0, "removed_via_count": 0})
+    monkeypatch.setattr(routing, "lost_copper", lambda *_a: [])  # the stub router writes no routed copy
     monkeypatch.setattr(routing, "_drc_summary", drc)
     monkeypatch.setattr(routing, "_diagnose_krt_routing", lambda summary, *_a: {"categories": [
         {"category": "unrouted_net", "routing_adjustable": True}] if summary["unconnected_count"] else []})

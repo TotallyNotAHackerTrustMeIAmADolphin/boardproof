@@ -143,7 +143,8 @@ def _stub_freerouting(monkeypatch, during=lambda: None):
 
     def attempt(*a, **k):
         during()
-        return {"trace_specs": [], "via_specs": [], "expected_copper": None, "import": {}, "freerouting_log": {}}
+        return {"trace_specs": [], "via_specs": [], "expected_copper": None, "import": {}, "freerouting_log": {},
+                "lost_copper": []}
 
     monkeypatch.setattr(routing_toolset, "export_dsn_with_kicad", export)
     monkeypatch.setattr(routing_toolset, "_freerouting_attempt", attempt)

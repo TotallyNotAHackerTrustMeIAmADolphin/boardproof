@@ -180,15 +180,18 @@ def _cut_off(src: Path, plan: dict, drc: Any) -> list[dict]:
 
 
 @checkpoint.reads_before_issue
-def propose_via_edits(pcb_path: str | Path, edits: list[dict], output_dir: str | Path | None = None, *, drc: Any = None) -> dict:
+def propose_via_edits(pcb_path: str | Path, edits: list[dict], output_dir: str | Path | None = None, *, drc: Any = None,
+                      locked: bool = False) -> dict:
     """Dry run: each edit ``{action, ...}`` adds, removes or moves one via. Writes nothing."""
     src = Path(pcb_path)
     if not src.is_file():
         return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
-    return {**_propose(src, edits, output_dir, drc), **te.frame(src)}
+    return {**_propose(src, edits, output_dir, drc, locked), **te.frame(src)}
 
 
-def _propose(src: Path, edits: Any, output_dir: str | Path | None, drc: Any) -> dict:
+def _propose(src: Path, edits: Any, output_dir: str | Path | None, drc: Any, locked: bool) -> dict:
+    if not isinstance(locked, bool):
+        return {"status": "refused", "revision_token": None, "reason": f"locked must be true or false, got {locked!r}"}
     resolved = src.resolve()
     out_dir = Path(output_dir) if output_dir else checkpoint.default_output_dir(resolved, "_track_edit")
     problem = checkpoint.output_dir_problem(src, out_dir, what="the track edit")
@@ -196,6 +199,11 @@ def _propose(src: Path, edits: Any, output_dir: str | Path | None, drc: Any) -> 
         return {"status": "error", "reason": problem}
     try:
         plan = _plan(write_layer.load(src), edits)
+        if locked:
+            if not plan["add"]:
+                raise te._Refused("locked applies to added vias and no edit adds one (lock_copper locks vias that are there)")
+            for new in plan["add"]:
+                new["locked"] = True
     except te._Refused as exc:
         return {"status": "refused", "revision_token": None, "reason": f"{exc}; nothing was written"}
     except raw_geometry.RawGeometryError as exc:

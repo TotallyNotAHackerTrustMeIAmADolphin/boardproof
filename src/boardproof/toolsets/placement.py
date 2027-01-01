@@ -1263,10 +1263,11 @@ def build(mcp: MCPServer) -> list[str]:
 
         return _named_revision(board_title_block.confirm_board_title_block(pcb_path, revision_token), pcb_path)
 
-    def propose_testpoint_placement(pcb_path: str, testpoints: list[str] | None = None, nets: list[str] | None = None, output_dir: str | None = None) -> dict:
+    def propose_testpoint_placement(pcb_path: str, testpoints: list[str] | None = None, nets: list[str] | None = None, output_dir: str | None = None,
+                                    locked: bool = False) -> dict:
         from boardproof import testpoint_placement
 
-        return testpoint_placement.propose_testpoint_placement(pcb_path, testpoints, nets, output_dir)
+        return testpoint_placement.propose_testpoint_placement(pcb_path, testpoints, nets, output_dir, locked=locked)
 
     def confirm_testpoint_placement(pcb_path: str, revision_token: str, width_paths: dict | None = None) -> dict:
         from boardproof import testpoint_placement
@@ -1829,7 +1830,7 @@ def build(mcp: MCPServer) -> list[str]:
         name="propose_testpoint_placement",
         description=(
             "Dry run: move test points onto copper their nets already have: a spot on the net's tracks or stored zone fill, on the "
-            "side the test point is on (it is never flipped). Give testpoints (references), or nets (every test point on them), or neither (every "
+            "side the test point is on (it is never flipped). locked=true has the confirm write the added vias and tracks locked (the test points stay unlocked). Give testpoints (references), or nets (every test point on them), or neither (every "
             "test point: reference TP<digit> or a library id naming TestPoint). A spot keeps the board's own clearances "
             "(net class, custom rules, board minimums, holes, board edge) from other copper and from vias and pads of its own net, stays out of rule areas and out "
             "of other courtyards; pour of other nets does not block, the refill moves it back. Its present position does not matter. Of the free spots those go first where nothing was seen within the "

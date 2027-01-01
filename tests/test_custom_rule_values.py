@@ -72,6 +72,7 @@ def _fab_route(tools: Any, pcb: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
     monkeypatch.setattr(krt, "run_kicad_routing_tools", lambda *_a, **_k: {"log": {}, "elapsed_s": 0, "exit_code": 0})
     monkeypatch.setattr(krt, "route_delta", lambda *_a: {
         "trace_specs": [], "via_specs": [], "removed_segment_count": 0, "removed_via_count": 0})
+    monkeypatch.setattr(routing, "lost_copper", lambda *_a: [])  # the stub router writes no routed copy
     monkeypatch.setattr(routing, "_apply_specs", lambda *_a, **_k: None)
     result = tools("propose_route_with_retry")(
         str(pcb), max_attempts=1, backend="kicad_routing_tools", escalation="fab", manufacturer="jlcpcb",
