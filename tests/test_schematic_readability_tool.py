@@ -12,10 +12,10 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import kicad_cli, sheet_style, write_layer
+from boardproof import kicad_cli, sheet_overlaps, sheet_style, write_layer
 from boardproof import schematic_readability as sr
 from boardproof.toolsets import schematic, verification
-from tests.test_schematic_readability import SIMPLE_LED, clean_sheet, prop, symbol
+from tests.test_schematic_readability import SIMPLE_LED, clean_sheet, prop, set_at, symbol
 
 RUNG1 = Path(__file__).parents[1] / "evals" / "rung1" / "project" / "rung1_usbc_attiny1616.kicad_sch"
 
@@ -154,3 +154,29 @@ def test_a_title_across_a_part_and_a_text_off_the_page_do_not_pass() -> None:
     write_layer.set_number(title.find("at"), 0, 900.0)
     report = sr.check_sheet(root, name="s")
     assert {v.rule for v in report.violations} == {"outside_page"} and not report.passed
+
+
+def test_what_the_engine_skips_or_grades_reaches_the_answer(monkeypatch) -> None:
+    root = clean_sheet()
+    write_layer.set_string(root.find("paper"), 0, "Bogus")
+    assert any("paper_unreadable" in why for why in sr.check_sheet(root, name="s").not_measured)
+    monkeypatch.setattr(sheet_overlaps, "_frame_margin", lambda *args: None)
+    assert any("frame_unknown" in g["reason"] for g in sr.check_schematic_readability(str(RUNG1))["not_measured"])
+
+    root = clean_sheet()
+    set_at(prop(symbol(root, "R1"), "Reference"), 100.33, 49.53)  # back onto its wire
+    assert any("R1 Reference 'R1' lies on a wire" in v.message for v in sr.check_sheet(root, name="s").violations)
+
+    field = prop(symbol(root, "R1"), "Datasheet")
+    write_layer.set_string(field, 1, "x")
+    field.children[:] = [c for c in field.children if c.is_atom or c.name != "hide"]
+    effects = field.find("effects")
+    effects.children[:] = [c for c in effects.children if c.is_atom or c.name != "hide"]
+    set_at(field, 900.0, 900.0)
+    assert any("R1 Datasheet" in v.message for v in sr.check_sheet(root, name="s").violations)
+
+
+def test_two_wired_pins_of_one_part_are_no_connection_between_parts() -> None:
+    own = _pairs(5, wired=5)
+    own.owners = [owner // 2 for owner in own.owners]
+    assert sr._label_wiring(own)[1]["connected_pins"] == 0
