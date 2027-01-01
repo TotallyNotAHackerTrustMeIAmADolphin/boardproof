@@ -319,7 +319,8 @@ def _move_problems(moves: Any, root: Any) -> list[str]:
         return ["moves must be a non-empty list of objects"]
     on_board = {raw_geometry.reference_of(c) for c in root.children if not c.is_atom and c.name == "footprint"}
     return [f"moves[{i}]: {m.get('reference')!r} is no part on this board{spec_check.did_you_mean(str(m.get('reference')), on_board)}"
-            for i, m in enumerate(moves) if m.get("reference") not in on_board]
+            for i, m in enumerate(moves)  # without a text reference place_footprints judges the spec itself
+            if isinstance(m.get("reference"), str) and m["reference"] not in on_board]
 
 
 def _apply_removal(pcb: Path, plan: dict) -> None:
@@ -333,7 +334,7 @@ def _apply_removal(pcb: Path, plan: dict) -> None:
         if not node.is_atom and node.name == "segment" and te.uuid(node) in cut:
             for tag, point in cut[te.uuid(node)].items():
                 for i, value in enumerate(point):
-                    write_layer.set_number(node.find(tag), i, value)
+                    write_layer.set_number(raw_geometry.child(node, tag), i, value)
     write_layer.save(root, pcb)
 
 
@@ -485,7 +486,7 @@ def _plan_on_copy(src: Path, tmp: Path, out_dir: Path, before: Any, moves: list[
     if placed.get("errors") or placed.get("status") not in ("ok", decoupling_copper.INCOMPLETE) or placed.get("moved_count") != len(moves):
         errors = [str(e.get("reason", e)) for e in placed.get("errors") or []]
         return _stage_refusal("moves", errors or [str(placed.get("reason", placed))])
-    moved = {m["reference"] for m in moves}
+    moved = {str(m["reference"]) for m in moves}
     moved_tree = write_layer.load(work)
     plan = removal(before, moved_tree, moved, also_remove, remove_connected)
     _apply_removal(work, plan)

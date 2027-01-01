@@ -3,6 +3,7 @@ a pad of its own. Places are board-local = page - ORIGIN, worked out by hand."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -63,7 +64,7 @@ def _build(path: Path, *copper, angle=0, at=U1) -> Path:
     rect = ["gr_rect", ["start", *ORIGIN], ["end", ORIGIN[0] + 40, ORIGIN[1] + 30], ["stroke", ["width", 0.05], ["type", "solid"]],
             ["fill", "no"], ["layer", "'Edge.Cuts"]]
     write_layer.save(forms._node(["kicad_pcb", ["version", 20241229], ["generator", "'pcbnew"], layers, chip, *others, *copper, rect]), path)
-    path.with_suffix(".kicad_pro").write_bytes(PROJECT.read_bytes())
+    write_layer.save_project(json.loads(PROJECT.read_text(encoding="utf-8")), path.with_suffix(".kicad_pro"))
     return path
 
 
@@ -147,11 +148,15 @@ def test_a_part_that_does_not_move_takes_nothing(tmp_path):
 # --- the pair of tools ------------------------------------------------------------------------------------------
 
 
-@pytest.fixture(scope="module")
-def tools():
+def routing_tools():
     mcp = MCPServer("test")
     routing.build(mcp)
     return {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+
+
+@pytest.fixture(scope="module")
+def tools():
+    return routing_tools()
 
 
 def _straight(n, k, layer):
@@ -214,3 +219,29 @@ def test_a_move_without_new_tracks_says_what_opens_and_is_not_clean(tools, tmp_p
     answer = tools["propose_part_move"](str(pcb), TURN, output_dir=str(tmp_path / "out"))
     assert answer["status"] == "incomplete" and set(answer["drc"]["open_links"]["after"]) == {"N1", "N2", "N3", "N4"}
     assert {o["net"] for o in answer["drc"]["opened"]} == {"N1", "N2", "N3", "N4"}
+
+
+@needs_kicad
+def test_the_self_check_fires_on_a_corrupted_write(tools, tmp_path, monkeypatch):
+    pcb = _build(tmp_path / "p" / "b.kicad_pcb", *OLD)
+    write = part_move._write
+
+    def corrupted(*args):
+        out = write(*args)
+        root = write_layer.load(out)
+        segment = next(n for n in root.children if not n.is_atom and n.name == "segment")
+        write_layer.set_number(segment.find("start"), 0, ORIGIN[0] + 1)
+        write_layer.save(root, out)
+        return out
+
+    proposal = tools["propose_part_move"](str(pcb), TURN, REDRAWN, output_dir=str(tmp_path / "out"))
+    monkeypatch.setattr(part_move, "_write", corrupted)
+    done = tools["confirm_part_move"](str(pcb), proposal["revision_token"])
+    assert done["code"] == "write_not_verified" and not (tmp_path / "out").exists(), done
+    # a net KiCad gives that the source did not have refuses too
+    monkeypatch.setattr(part_move, "_write", write)
+    monkeypatch.setattr(part_move.net_propagation, "check_written", lambda *_a: {"ok": False, "reason": "r", "net_differences": [
+        {"uuid": "u", "written_net": "N1", "kicad_net": "N2"}]})
+    monkeypatch.setattr(part_move.net_propagation, "source_differences", lambda *_a: [])
+    done = tools["confirm_part_move"](str(pcb), proposal["revision_token"])
+    assert done["code"] == "write_not_verified" and not (tmp_path / "out").exists(), done

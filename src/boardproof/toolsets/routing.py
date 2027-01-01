@@ -3246,15 +3246,15 @@ def build(mcp: MCPServer) -> list[str]:
             "moves: place_footprints specs of parts that are on the board. traces: add_traces specs, pin names read at the NEW "
             "places. vias: {at, net, size_mm, drill_mm, layers?}. By default (remove_connected) the tracks and vias that end on "
             "a pad that moves go, back to the next junction, used pad or used via (a via with two other connections, counting a "
-            "stored zone fill per layer); a track that only passes by stays, a track with kept copper on its way is cut back to "
-            "there or, if that point is not proven, stays and is named in kept. also_remove: uuids of further tracks, arcs and "
+            "stored zone fill per layer); a track that only runs past stays, a track with kept copper on its way is cut back to "
+            "there or, where there is no exact point for that, stays and is named in kept. also_remove: uuids of further tracks, arcs and "
             "vias. Locked or grouped copper that would go, and a locked part, are refused by name. One refused spec refuses the "
             "whole call (stage and errors). The answer: removed per net, kept, moved, drawn, vias, copper_hits and "
             "lost_connections of the quick copper check, drc (KiCad's DRC on scratch copies: new_errors, new_warnings, opened, "
             "open_links per net before and after), nets (length_mm, vias, crossings before and after) and picture with the old "
             "places marked. status proposed, or incomplete with the reason (the token still applies exactly what is listed); "
             "refused; and incomplete without a token where the move cannot be planned or proven. Nothing searches a position "
-            "or re-routes. " + write_layer.LOCK_SENTENCE
+            "or re-routes."
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
