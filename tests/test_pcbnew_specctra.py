@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import importlib.util
 import shutil
+import tempfile
 import subprocess
 from pathlib import Path
 
@@ -40,6 +41,12 @@ KICAD_SPECCTRA = routing_toolset.kicad_specctra_availability()
 needs_kicad_python = pytest.mark.skipif(
     not KICAD_SPECCTRA["available"], reason=f"KiCad's bundled Python is not usable here: {KICAD_SPECCTRA['reason']}"
 )
+
+
+@pytest.fixture(autouse=True)
+def _kept_sessions_go_with_the_test(tmp_path, monkeypatch):
+    """A refused import keeps its session in the temp folder (issue 943); here that is ``tmp_path``."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
 
 
 def _stage_rung2(kicad_demo, tmp_path: Path) -> Path:
@@ -853,24 +860,17 @@ def _writer_shifts_one_trace_end(monkeypatch) -> None:
 
 
 @needs_kicad_python
-@pytest.mark.parametrize(("tool", "fault"), [
-    ("propose_route_with_freerouting", "route_delta"),
-    ("propose_route_with_freerouting", "writer"),
-    ("propose_route_with_retry", "writer"),
-])
-def test_confirm_refuses_copper_that_is_not_the_routed_copys(tool, fault, stress_board, monkeypatch):
+@pytest.mark.parametrize("tool", PROPOSE_TOOLS)
+def test_confirm_refuses_copper_that_is_not_the_routed_copys(tool, stress_board, monkeypatch):
     """Both propose tools hand the routed copy's raw copper to the proposal; confirm_route
-    compares the board's new copper with it. (The retry tool is faulted at the writer: a
-    route_delta fault is already refused by its trial apply, the next test.)"""
+    compares the board's new copper with it. (A route_delta fault is refused at the import,
+    the next test.)"""
     _fake_freerouting(monkeypatch, _session(_GOOD))
-    if fault == "route_delta":
-        _route_delta_shifts_one_trace_end(monkeypatch)
     tools = _tools()
     proposal = tools[tool](str(stress_board))
     assert proposal["status"] == "pending_confirmation" and proposal["router_flags"] == [], proposal
     token = proposal["revision_token"]
-    if fault == "writer":
-        _writer_shifts_one_trace_end(monkeypatch)
+    _writer_shifts_one_trace_end(monkeypatch)
     before = stress_board.read_bytes()
 
     failed = tools["confirm_route"](str(stress_board), token)
@@ -882,7 +882,7 @@ def test_confirm_refuses_copper_that_is_not_the_routed_copys(tool, fault, stress
 
 
 @needs_kicad_python
-def test_a_retry_attempt_whose_copper_is_not_the_routed_copys_records_write_not_verified(
+def test_a_retry_attempt_whose_specs_are_not_the_routed_copys_is_refused_at_the_import(
         stress_board, monkeypatch):
     _fake_freerouting(monkeypatch, _session(_GOOD))
     _route_delta_shifts_one_trace_end(monkeypatch)
@@ -892,9 +892,26 @@ def test_a_retry_attempt_whose_copper_is_not_the_routed_copys_records_write_not_
     result = _tools()["propose_route_with_retry"](str(stress_board))
 
     assert result["status"] == "incomplete", result
+    [attempt] = result["attempts"]
+    assert "does not diff the same two ways" in attempt["error"], attempt
+    assert {i["only"] for i in attempt["copper_only_one_reader_has"]} == {"raw diff", "route_delta"}
+    shutil.rmtree(Path(attempt["session_file"]).parent)
+    assert set(routing_toolset._PENDING_ROUTES) == pending and stress_board.read_bytes() == before
+
+
+@needs_kicad_python
+def test_a_retry_attempt_whose_trial_write_is_not_the_routed_copys_records_write_not_verified(
+        stress_board, monkeypatch):
+    _fake_freerouting(monkeypatch, _session(_GOOD))
+    _writer_shifts_one_trace_end(monkeypatch)
+    before = stress_board.read_bytes()
+
+    result = _tools()["propose_route_with_retry"](str(stress_board))
+
+    assert result["status"] == "incomplete", result
     assert result["attempts"][0]["code"] == "write_not_verified", result["attempts"]
     assert "not the routed copy's" in result["attempts"][0]["error"]
-    assert set(routing_toolset._PENDING_ROUTES) == pending and stress_board.read_bytes() == before
+    assert stress_board.read_bytes() == before
 
 
 # --- what the board digest covers (delta review 1, finding 2) ------------------------------------

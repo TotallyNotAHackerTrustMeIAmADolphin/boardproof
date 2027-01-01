@@ -741,6 +741,14 @@ note = "kicad_tools CLI writer, in place; the sheets are copied outside the proj
 # commits by function only, and this list pins each call.
 
 [[commit]]
+file = "toolsets/routing.py"
+function = "_keep_session"
+kind = "shutil.copyfile"
+code = '''shutil.copyfile(ses, Path(tempfile.mkdtemp(prefix='boardproof-session-')) / ses.name)'''
+kicad_file = false
+note = "Issue 943: copies the router's session file of a refused import from the run's scratch folder into a new folder of its own in the system temp directory, so that it outlives the run. Not a KiCad file; the destination is never a path the caller gave."
+
+[[commit]]
 file = "pre_order_check.py"
 function = "_collected"
 kind = "shutil.copy2"
@@ -1811,6 +1819,7 @@ reaches = [
 [read_only_tool_writes.propose_route_with_freerouting]
 reason = "Scratch copies of the board and its project files inside a TemporaryDirectory (_trial_copy), which KiCad's bundled Python exports to DSN and imports the SES into (build ticket 46); the caller's board is only read."
 reaches = [
+    "toolsets/routing.py | _keep_session | shutil.copyfile",
     "toolsets/routing.py | _patch_dsn_with_pair_rules | write_bytes",
     "toolsets/routing.py | _trial_copy | shutil.copyfile",
 ]
@@ -1818,6 +1827,7 @@ reaches = [
 [read_only_tool_writes.propose_route_with_retry]
 reason = "Trial copies (_trial_copy, _apply_specs through the write layer, build ticket 42; the scratch copies KiCad exports the DSN from and imports the SES into, build ticket 46), DSN/SES scratch files, KRT overrides, logs and the .kicad_pro restore; graded by kicad-cli DRC on the trial copy. Issue 927: KiCad saves a throw-away copy of the project in the system temp directory, which is compared with the board and deleted; the user's board is only read (tests/test_drc_net_differences_927.py)."
 reaches = [
+  "toolsets/routing.py | _keep_session | shutil.copyfile",
   "kicad_cli.py | refill_and_save | --save-board",
   "kicad_cli.py | refill_and_save | shutil.copyfile",
   "reduced_tables.py | _copy_settings | shutil.copytree",
