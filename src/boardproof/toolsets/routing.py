@@ -344,7 +344,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import programs, board_frame, board_routing_view, board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, decoupling_copper, copper_width_compare, dangling_copper as _dangling_copper, drc_limits, guided_route as _guided_route, jog_straightening as _jog_straightening, kept_nets, kicad_cli, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, pin_tracks, placement_anchor, raw_geometry, report_nets, rule_files, spec_check, track_edit as _track_edit, track_lock, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
+from boardproof import programs, board_frame, board_routing_view, board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, decoupling_copper, copper_width_compare, dangling_copper as _dangling_copper, drc_limits, guided_route as _guided_route, jog_straightening as _jog_straightening, kept_nets, kicad_cli, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, pin_tracks, placement_anchor, placement_quality, raw_geometry, report_nets, rule_files, spec_check, track_edit as _track_edit, track_lock, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
 from boardproof.routers import kicad_routing_tools as krt_backend
 from boardproof.toolsets import verification
 
@@ -3412,6 +3412,10 @@ def build(mcp: MCPServer) -> list[str]:
         `freerouting_log.java` names the path, where it was found and its version; when nothing is
         found the reason lists the places searched.
 
+        A proposal carries `placement_quality`, a warning about the board before the route that
+        changes no verdict: supply pins without a capacitor within 3 mm and passives far from the
+        pin they serve. With findings it says `before_routing`: repair the placement first.
+
         The DSN is exported by pcbnew with the net classes of the project: pcbnew applies ONE class
         width to every net of a class, so give supply nets their own net class to get their own
         width. The SES is imported into a copy that keeps locked tracks. Only the two-class clearances of
@@ -3530,6 +3534,8 @@ def build(mcp: MCPServer) -> list[str]:
             )
             if zone_obstacle_warning:
                 result.setdefault("zone_obstacle_warning", zone_obstacle_warning)
+            if "revision_token" in result:
+                result["placement_quality"] = placement_quality.block(path, route=True)
             return result
 
         attempts: list[dict] = []
@@ -3630,6 +3636,7 @@ def build(mcp: MCPServer) -> list[str]:
         best_record = attempts[best["attempt"] - 1]
         result = {
             "status": "pending_confirmation",
+            "placement_quality": placement_quality.block(path, route=True),
             "backend": "freerouting",
             "revision_token": token,
             "best_attempt": best["attempt"],
@@ -3903,6 +3910,8 @@ def build(mcp: MCPServer) -> list[str]:
         propose_route_with_retry,
         description=(
             rule_files.SENTENCE + " "
+            "A proposal carries placement_quality, a warning on capacitors and passives placed far from their pins; "
+            "with findings its before_routing says to repair the placement before routing. "
             "Diagnose-and-retry autorouting: run the chosen backend (freerouting, default, or "
             "kicad_routing_tools -- ~50x faster, routes .kicad_pcb directly), score against real "
             "kicad-cli DRC against the board's ORIGINAL rules (never the router's own score), "
