@@ -18,6 +18,8 @@ Pictures judge how it looks and where to go next; the checks (DRC, and for the v
 
 ## The order
 
+A loaded set's tools appear with your next step: if they are not there, make one more call and search again by name; write no client of your own and keep no saved tool list.
+
 1. **Place in batches, then check the geometry.** `place_footprints` adds and moves a whole batch in one call (a spec with a `library_id` adds, an existing reference moves); never loop single calls. Coordinates are BOARD-LOCAL millimetres: (0,0) is the top-left of the bounding box of the Edge.Cuts outline (without an outline, page coordinates); it refuses an outline it cannot read exactly. A move reports the collisions it causes, for the moved parts only: `collisions_count` 0 or `not_measured` is never no collision, so run `pcb_check_collisions` for the whole board. Test a whole plan with `pcb_validate_proposed_placements` before committing it. Zone outlines do not follow a moved part (`report_zone_corners`). Locked footprints are not moved.
 1b. **Part swap on a routed board: no `pcbnew` script.** Before you confirm the import, read `footprints_replaced`, `flag_differences` and `copper_under_new_pads` (`remove_conflicting_copper` deletes copper); afterwards route and run `verify_board` (`part-swap.md`).
 2. **Know which check you just ran.** `pcb_check_collisions`: component against component only (0 collisions can still fail placement). `pcb_check_placement`: the broader pure-Python check, **still not a DRC**. `pcb_run_drc`: one real DRC run, NOT the acceptance gate; read `unconnected_count` as well as `violation_count`: a completely unrouted board can show `violation_count: 0`.

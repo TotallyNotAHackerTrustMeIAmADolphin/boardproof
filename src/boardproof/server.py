@@ -23,6 +23,7 @@ from boardproof import (
     outside_changes,
     read_from,
     read_guard,
+    server_commit,
     sheet_scope,
     unexpected_errors,
     usage_log,
@@ -59,7 +60,9 @@ INSTRUCTIONS = (
     "0 open nets and 0 DRC errors is the start of the hand work, not its end: load_toolset routing, diagnostics and "
     "verification, redraw area by area, moving parts too, and look at a picture of each. Running router after router, or writing one, "
     "instead is the known mistake.\n"
-    "For anything else: list_toolsets, then load_toolset (it takes a list of names)."
+    "For anything else: list_toolsets, then load_toolset (it takes a list of names).\n"
+    "A loaded set's tools appear with your next step (if not, make one more call and search by name again); "
+    "write no client of your own and keep no saved tool list."
 )
 
 
@@ -86,6 +89,7 @@ def build_server() -> MCPServer:
     unexpected_errors.install(mcp)
     read_from.install(mcp)
     registry = ToolsetRegistry(mcp)
+    commit = server_commit.server_commit()  # now: a later checkout is not what this process runs
     gate_state = GateState()
 
     _register_all_toolsets(registry)
@@ -98,7 +102,9 @@ def build_server() -> MCPServer:
     @mcp.tool()
     async def load_toolset(name: str | list[str], ctx: Context) -> dict:
         """Load a tool group's tools into this session, e.g. 'sourcing', 'schematic', 'placement', 'verification';
-        a list of names loads several in one call (the answer then holds one entry per name in `toolsets`)."""
+        a list of names loads several in one call (the answer then holds one entry per name in `toolsets`).
+        server_commit: commit and date of the checkout the server started from, or "unknown"; it does not say
+        whether that is up to date."""
         names = [name] if isinstance(name, str) else list(dict.fromkeys(name))
         if not names:
             return {"error": "no toolset named: give a name or a list of names"}
@@ -108,6 +114,8 @@ def build_server() -> MCPServer:
             answer.update(await anyio.to_thread.run_sync(registry.further, one))
         result = answers[0] if isinstance(name, str) else {"toolsets": answers}
         result.update(how_to_look([one for one, answer in zip(names, answers, strict=True) if "error" not in answer]))
+        result.update(registry.next_step(names))
+        result["server_commit"] = commit
         if loaded:
             # add_tool/remove_tool don't auto-notify clients (MCP SDK v2.x has
             # no server-initiated push outside a handler) -- the caller must

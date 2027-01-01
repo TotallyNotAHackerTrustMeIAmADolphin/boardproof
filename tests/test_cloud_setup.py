@@ -670,6 +670,22 @@ def test_other_repositories_get_the_server_from_the_folder_of_the_checkouts(tmp_
     entry = written["boardproof"]
     assert entry["command"].endswith("/work/boardproof/.venv/bin/python")
     assert entry["args"] == [entry["command"].removesuffix(".venv/bin/python") + "scripts/mcp_server.py"]
+    # The board sets are there from the start (issue 942).
+    assert entry["env"] == {"BOARDPROOF_TOOLSETS": "placement,routing,verification,diagnostics"}
+
+
+@pytest.mark.parametrize("ending", ["\n", ""])
+def test_the_mcp_file_of_an_earlier_setup_is_renewed(tmp_path: Path, ending: str) -> None:
+    assert _whole(tmp_path)[0].returncode == 0
+    path = tmp_path / "work" / ".mcp.json"
+    new = path.read_text(encoding="utf-8")
+    old = json.loads(new)
+    del old["mcpServers"]["boardproof"]["env"]
+    path.write_text(json.dumps(old) + ending, encoding="utf-8", newline="\n")
+    result, _ = _whole(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert path.read_text(encoding="utf-8") == new
+    assert "MCP server for other repositories not installed" not in result.stderr
 
 
 def test_an_mcp_file_of_somebody_else_is_kept_and_warned_about(tmp_path: Path) -> None:

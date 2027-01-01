@@ -152,3 +152,52 @@ async def test_no_description_names_what_issue_802_removed():
     texts["README.md"] = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
     stale = re.compile(r"alignment/distribution|grid-snap/|dense-packing|packs and aligns|move this group|group and pack parts", re.IGNORECASE)
     assert not {n: stale.findall(text) for n, text in texts.items() if stale.search(text)}
+
+
+# --------------------------------------------------------------------------- issue 942: what load_toolset says
+
+
+NEXT_STEP = ("The tools of a loaded set appear with your next step: if they are not there then, make one more call "
+             "and search again by name, e.g. ")
+
+
+async def _load(client, name) -> dict:
+    return json.loads((await client.call_tool("load_toolset", {"name": name})).content[0].text)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asked", ["routing", ["does_not_exist", "routing", "placement"]])
+async def test_load_toolset_says_when_the_tools_appear(monkeypatch, asked):
+    """The example is an exact tool name of a loaded set, not one that was there from the start."""
+    monkeypatch.delenv("BOARDPROOF_TOOLSETS", raising=False)
+    async with Client(build_server(), mode="auto") as client:
+        before = {t.name for t in (await client.list_tools()).tools}
+        for _ in range(2):  # loaded, then already_loaded
+            line = (await _load(client, asked))["next_step"]
+            assert line.startswith(NEXT_STEP) and "\n" not in line
+            example = line.removeprefix(NEXT_STEP).removesuffix(".")
+            assert example in {t.name for t in (await client.list_tools()).tools} - before
+
+
+@pytest.mark.asyncio
+async def test_load_toolset_gives_no_example_for_a_set_it_does_not_have():
+    async with Client(build_server(), mode="auto") as client:
+        assert "next_step" not in await _load(client, "does_not_exist")
+
+
+@pytest.mark.asyncio
+async def test_load_toolset_names_the_commit_of_the_server(monkeypatch):
+    from boardproof import server_commit
+
+    monkeypatch.setattr(server_commit, "server_commit", lambda: "0123456789ab of 2027-01-01")
+    async with Client(build_server(), mode="auto") as client:
+        for asked in ("verification", ["project", "does_not_exist"]):
+            assert (await _load(client, asked))["server_commit"] == "0123456789ab of 2027-01-01"
+
+
+def test_the_instructions_say_when_loaded_tools_appear_and_that_no_own_client_is_needed():
+    from boardproof.server import INSTRUCTIONS
+
+    assert len(INSTRUCTIONS) < 2048
+    assert "appear with your next step" in INSTRUCTIONS
+    assert "write no client of your own and keep no saved tool list" in INSTRUCTIONS

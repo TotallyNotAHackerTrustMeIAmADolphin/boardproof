@@ -154,6 +154,21 @@ class ToolsetRegistry:
         ts.loaded = True
         return {"status": "loaded", "toolset": name, "tools": ts.registered_tools}
 
+    def next_step(self, names: list[str]) -> dict:
+        """One line of the ``load_toolset`` answer: a client shows new tools only after the agent's next
+        step, and an agent that searched at once found none (issue 942). The example is a tool of the
+        first loaded set in ``names`` that is not there from the start; without one, no line."""
+        for name in names:
+            ts = self._toolsets.get(name)
+            if ts is None or not ts.loaded:
+                continue
+            example = next((tool for tool in ts.registered_tools if tool not in ts.at_start), None)
+            if example is not None:
+                return {"next_step": (
+                    "The tools of a loaded set appear with your next step: if they are not there then, make one "
+                    f"more call and search again by name, e.g. {example}.")}
+        return {}
+
     def further(self, name: str) -> dict:
         """Further keys of the answer of ``load_toolset`` for this set. It may run subprocesses: not
         part of ``load_toolset`` itself, which the server's start calls too."""

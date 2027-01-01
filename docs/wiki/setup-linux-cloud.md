@@ -52,7 +52,18 @@ did not run in needs the commands there. The script sets them in any clone it ru
 that starts in another repository does not read that file, so the setup writes one with the same server name into
 the folder that holds the checkouts, and registers nothing for the user (it removes an entry an older setup made).
 It reaches sessions that start in or under that folder, not elsewhere. A file that is there with other content is
-left alone, with a warning.
+left alone, with a warning. A file with exactly the text an earlier setup wrote for the same checkout is renewed.
+
+**The board tools from the start** (issue 942). The written file sets `BOARDPROOF_TOOLSETS` to
+`placement,routing,verification,diagnostics`, so that a session in another repository has these sets without
+`load_toolset`. The project's own `.mcp.json` does not set it.
+
+- Measured on 2027-01-01 with Claude Code 2.1.358 and `claude -p` in a scratch folder, the server connected and
+  the client deferring tools (names only, `ToolSearch` listed): the four sets add 112 tools (29 to 141) and 2,109
+  input tokens per session (22,044 to 24,153; the same in two runs each).
+- A client that does not defer tools sends every description and input schema: about 335,000 characters for the
+  112 tools, counted as JSON. That cost was not measured in tokens. Remove the `env` entry for such a client. The
+  setup then keeps the file as somebody else's.
 
 - From the Claude Code documentation ([MCP](https://code.claude.com/docs/en/mcp), read 2026-12-25): a project
   entry wins over a user entry of the same name, and cloud sessions outside a project's threads load `.mcp.json`

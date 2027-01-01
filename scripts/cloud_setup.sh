@@ -200,8 +200,13 @@ CLAUDE=$(command -v claude || echo /opt/node22/bin/claude)
 # for the user (an entry of an earlier setup goes). A file there with other content is somebody else's: kept.
 "$CLAUDE" mcp remove -s user boardproof >/dev/null 2>&1 || true
 mcp_file="$(dirname "$ROOT")/.mcp.json"
-mcp_json=$(printf '{"mcpServers": {"boardproof": {"type": "stdio", "command": "%s/.venv/bin/python", "args": ["%s/scripts/mcp_server.py"]}}}' "$ROOT" "$ROOT")
+# The board sets are loaded at the start there (issue 942; cost: docs/wiki/setup-linux-cloud.md). A file with exactly
+# the text an earlier setup wrote (mcp_old) is renewed.
+mcp_old=$(printf '{"mcpServers": {"boardproof": {"type": "stdio", "command": "%s/.venv/bin/python", "args": ["%s/scripts/mcp_server.py"]}}}' "$ROOT" "$ROOT")
+mcp_json=$(printf '{"mcpServers": {"boardproof": {"type": "stdio", "command": "%s/.venv/bin/python", "args": ["%s/scripts/mcp_server.py"], "env": {"BOARDPROOF_TOOLSETS": "placement,routing,verification,diagnostics"}}}}' "$ROOT" "$ROOT")
 if [ "$(cat "$mcp_file" 2>/dev/null)" = "$mcp_json" ]; then
+  ok "MCP server for other repositories"
+elif [ "$(cat "$mcp_file" 2>/dev/null)" = "$mcp_old" ] && printf '%s\n' "$mcp_json" > "$mcp_file"; then
   ok "MCP server for other repositories"
 elif [ "$(dirname "$ROOT")" != / ] && case $ROOT in *[\"\\\$]*) false ;; esac && [ ! -e "$mcp_file" ] \
   && printf '%s\n' "$mcp_json" > "$mcp_file"; then
