@@ -27,7 +27,7 @@ Pictures judge how it looks and where to go next; the checks (DRC, and for the v
     **The hand work:** close the open nets by hand, then redraw what is ugly, area by area (`kicad-route-finishing`). Hand routing always includes the placement. The loop for each area (`load_toolset` with `routing`, `diagnostics`, `verification`, `placement`):
     1. Look: `render_board_placement` (lines, crossings), `render_board_routing(plan=true)` (pad names, board-local grid, open connections), `query_board_window`.
     2. Before drawing, see whether moving, turning or swapping a part removes a crossing, via, detour or jog.
-    3. Take out the copper of the old position, and ugly tracks: `propose_track_window_clear` (unlock first: `lock_copper` with `locked=false`), `propose_via_edits`; both take page mm, and `confirm_track_edit` writes a new revision, the file to name next.
+    3. Take out the copper of the old position, and ugly tracks: `propose_track_window_clear` (unlock first: `lock_copper` with `locked=false`), `propose_via_edits` (the clear leaves arcs); both take page mm, and `confirm_track_edit` writes a new revision, the file to name next.
     4. `place_footprints` (`check_copper` on). Tracks, vias and zone outlines do not follow: read `copper_hits`, `lost_connections`, `zone_refill`.
     5. `add_traces` from pin to pin (`{from: "U4.12", to: "R5.1"}`, `dry_run=true` to look first; a `{start, end}` segment needs `width_mm`, `layer`, `net` and board-local mm: subtract `origin_mm`).
     6. `pcb_run_drc`: no new violation.
