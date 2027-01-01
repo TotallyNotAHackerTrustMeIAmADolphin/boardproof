@@ -66,8 +66,8 @@ HOW_TO_ROUTE = (
     "Aim from the first track on at an aesthetic board with tracks of one direction bundled. Route by hand, area by "
     "area: query_board_window, add_traces, pcb_run_drc (load_toolset verification), then render_board_routing "
     "(load_toolset diagnostics), and open the picture before the next area. A router gives a sketch or does the slow "
-    "rest; it does not answer a request to route by hand. A picture shows how it looks, DRC and verify_board whether "
-    "it is right."
+    "rest; it does not answer a request to route by hand. Pictures judge how it looks, the checks whether it is "
+    "right: only a verify_board PASS says so."
 )
 
 

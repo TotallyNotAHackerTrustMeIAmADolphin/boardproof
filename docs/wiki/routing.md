@@ -9,7 +9,7 @@ facts are in [docs/known-facts/routing.md](../known-facts/routing.md); the measu
 The goal from the first track on: an aesthetic board, with tracks of one direction run together as bundles (checkable terms:
 [kicad-route-finishing](../../.claude/skills/kicad-route-finishing/SKILL.md), "The two goals"). Tracks are laid by hand, area by area,
 and `render_board_routing` shows each area before the next; a router gives a sketch or does the slow rest. The loop is in the
-[kicad-pcb](../../.claude/skills/kicad-pcb/SKILL.md) skill, items 3 to 3b.
+[kicad-pcb](../../.claude/skills/kicad-pcb/SKILL.md) skill, item 3.
 
 ## Inspecting a routing (in order)
 
