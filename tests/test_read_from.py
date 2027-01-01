@@ -153,6 +153,7 @@ NON_REPORTING_META_AND_WRITERS: frozenset[str] = frozenset({
     "confirm_reference_text_placement",
     "confirm_testpoint_placement",
     "lock_footprints",
+    "lock_copper",
     "move_reference_designators_to_layer",
     "place_footprints",
     # Routing writers & confirm_*

@@ -28,7 +28,7 @@ _NET = re.compile(r"\[(.*)\]")  # "Pad 1 [GND] of C21 on B.Cu"; greedy, for a ne
 _HOW = "call again with detail=true: every finding and open connection, when they fit one answer or there is no file"
 # Sentences and names that a cut would turn into half a statement.
 _UNCUT = frozenset({"status", "not_the_gate", "design_rules_not_known", "rules_digest", "project_file",
-                    "custom_rules_file", "kicad_version", "manufacturer", "fab_config_id"})
+                    "custom_rules_file", "kicad_version", "manufacturer", "fab_config_id", "net_warning"})
 # Characters kept free for the nets and the findings: the other fields are cut until they leave this much.
 _ROOM = 2600
 _SQUEEZES = ((None, 600), (12, 300), (5, 200), (2, 120), (1, 80), (0, 60))  # items of a list, characters of a text
@@ -171,7 +171,8 @@ def answer(complete: dict, *, project: Path, detail: bool) -> dict:
     at_limit = truncated_codes(complete)
 
     counts = {name: _counts(complete.get(name) or []) for name in _LISTS}
-    head = {"status": complete.get("status"), "counts": counts, "full_lists": full_lists}
+    warned = {"net_warning": complete["net_warning"]} if "net_warning" in complete else {}
+    head = {**warned, "status": complete.get("status"), "counts": counts, "full_lists": full_lists}
     if at_limit:
         head["kicad_list_limit_reached"] = {"types": sorted(at_limit),
                                             "meaning": "KiCad stops listing there: these counts mean at least"}

@@ -55,7 +55,7 @@ def test_freerouting_tool_passes_java_path_and_answers_where_java_was_found(tmp_
     monkeypatch.setattr(routing_toolset, "find_freerouting_jar", lambda: jar)
     _stub_export(monkeypatch, tmp_path)
     monkeypatch.setattr(routing_toolset, "import_ses_with_kicad", lambda *_a, **_k: {
-        "import": {}, "trace_specs": [], "via_specs": [], "expected_copper": None})
+        "import": {}, "trace_specs": [], "via_specs": [], "expected_copper": None, "lost_copper": []})
     monkeypatch.setattr(routing_toolset, "_register_proposal", lambda *_a, **_k: "tok")
 
     def fake_run(args, **kw):

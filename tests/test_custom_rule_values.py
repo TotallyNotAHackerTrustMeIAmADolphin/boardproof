@@ -72,6 +72,7 @@ def _fab_route(tools: Any, pcb: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
     monkeypatch.setattr(krt, "run_kicad_routing_tools", lambda *_a, **_k: {"log": {}, "elapsed_s": 0, "exit_code": 0})
     monkeypatch.setattr(krt, "route_delta", lambda *_a: {
         "trace_specs": [], "via_specs": [], "removed_segment_count": 0, "removed_via_count": 0})
+    monkeypatch.setattr(routing, "lost_copper", lambda *_a: [])  # the stub router writes no routed copy
     monkeypatch.setattr(routing, "_apply_specs", lambda *_a, **_k: None)
     result = tools("propose_route_with_retry")(
         str(pcb), max_attempts=1, backend="kicad_routing_tools", escalation="fab", manufacturer="jlcpcb",
@@ -136,7 +137,9 @@ def test_a_rules_file_that_is_not_read_in_full_is_named_and_no_rule_is_stated(
     reasons["pcb_get_design_rules"] = read["reason"]
 
     drc = tools("pcb_run_drc")(str(board), manufacturer="jlcpcb")
-    assert drc["status"] == ("incomplete" if fault in UNREAD_SEVERITIES else "complete")
+    uncopied = fault == "a dangling link"  # issue 927: the project is not copied, so the nets are not compared
+    assert drc["status"] == ("incomplete" if fault in UNREAD_SEVERITIES or uncopied else "complete")
+    assert (drc["net_comparison"]["status"] == "not_compared") is uncopied
     if fault in UNREAD_SEVERITIES:
         [cause] = drc["incomplete_reasons"]
         assert UNREAD_SEVERITIES[fault] in cause, cause
