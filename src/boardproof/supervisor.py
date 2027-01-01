@@ -4,7 +4,7 @@ Python never re-reads a module, so a connected server kept its old code after an
 checkout, and only a reconnect in the client helped (issue 564). Now ``python -m boardproof.server``
 runs this supervisor, and the server itself is its child (``--worker``).
 
-Before a request is passed on, the package's ``*.py`` files are compared (path, size, mtime) with the
+Before a request other than ``initialize`` and ``server/discover`` is passed on, the package's ``*.py`` files are compared (path, size, mtime) with the
 state the worker was started from. On a difference, with no other request running, a new worker is
 started, brought to the old one's state (handshake, subscriptions, loaded toolsets) and only then put
 in its place; if the source changed again meanwhile, that start is thrown away and repeated. The old
@@ -192,7 +192,9 @@ class Supervisor:
                     self.handshake = [line]
                     note = None
                 else:
-                    note = self._refresh(params.get("_meta"))
+                    # Claude Code gives the server/discover after its subscriptions/listen 3 s. Held for a new worker,
+                    # it restarted the server on the legacy handshake (issue 944). The next request gets the new code.
+                    note = None if method == "server/discover" else self._refresh(params.get("_meta"))
                 with self.lock:
                     self.running[msg.id] = note
         elif method == "notifications/initialized" and self.handshake:

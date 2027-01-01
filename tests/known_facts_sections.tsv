@@ -11,7 +11,7 @@
 -	4bd52f585b3c166b	- **A muted check is not a clean board (issue 591, `muted_checks.py`; 
 -	a5b5d5f84d1c3b4b	- **The rule baseline pins three more settings of the `.kicad_pro`, ea
 -	b4cda1d41b09f737	- **Rule loosening since the pin (issue 481, `rule_loosening.py`).** `
--	cc3dfc9c9fb01eb5	- **A connected server picks up changed source by itself (issue 564, `
+-	f007057db3c08789	- **A connected server picks up changed source by itself (issue 564, `
 -	15a264ff3b740911	- **A tool called with a missing, unknown or wrong argument gets a hin
 -	c0f5e35d1b8cd4e5	- **An object a tool takes is checked by one module, `spec_check.py` (
 -	01177359d8a6906c	- **The server's worker runs in Python's UTF-8 mode (issue 627).** `ki

@@ -25,6 +25,7 @@ from boardproof import (
     read_guard,
     server_commit,
     sheet_scope,
+    tool_list_notice,
     unexpected_errors,
     usage_log,
     write_layer,
@@ -85,6 +86,7 @@ HOW_TO_ROUTE = (
 def build_server() -> MCPServer:
     mcp = MCPServer("boardproof", instructions=INSTRUCTIONS)
     read_guard.install(mcp)  # first: outermost, around every tool (issue 880)
+    tool_list_notice.install(mcp)
     argument_hints.install(mcp)
     unexpected_errors.install(mcp)
     read_from.install(mcp)
@@ -119,9 +121,8 @@ def build_server() -> MCPServer:
         if "loaded" in statuses:
             # add_tool/remove_tool don't auto-notify clients (MCP SDK v2.x has
             # no server-initiated push outside a handler) -- the caller must
-            # explicitly publish the change or clients won't see new tools
-            # until their next unrelated request.
-            await ctx.notify_tools_changed()
+            # explicitly publish the change or clients won't see new tools.
+            await tool_list_notice.announce(ctx)
         return result
 
     @mcp.tool()
@@ -130,7 +131,7 @@ def build_server() -> MCPServer:
         there from the start stay (`kept` in the answer)."""
         result = registry.unload_toolset(name)
         if result.get("status") == "unloaded":
-            await ctx.notify_tools_changed()
+            await tool_list_notice.announce(ctx)
         return result
 
     # The acceptance gate is deliberately not a lazy toolset: an agent that never
