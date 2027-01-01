@@ -11,6 +11,7 @@ locks every track in memory already.
 
 from __future__ import annotations
 
+import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,7 @@ from kicad_tools.sexp import SExp
 from boardproof import output_detail, placement_anchor, raw_geometry, spec_check, write_layer
 
 COPPER = ("segment", "arc", "via")
+_COPPER_TOKEN = re.compile(rb"\(\s*(?:segment|arc|via)(?![\w-])")
 _POINTS = {"segment": ("start", "end"), "arc": ("start", "mid", "end"), "via": ("at",)}
 
 
@@ -99,6 +101,8 @@ def lock_all(root: Any) -> int:
 def lock_for_router(pcb: Path, folder: Path) -> Path:
     """The board to hand to the router: a copy of ``pcb`` in ``folder``, with its project files, in which all copper is
     locked. ``pcb`` itself when it has no unlocked copper."""
+    if not _COPPER_TOKEN.search(pcb.read_bytes()):
+        return pcb  # no item to lock, whatever else the file is
     root = write_layer.load(pcb)
     if not lock_all(root):
         return pcb

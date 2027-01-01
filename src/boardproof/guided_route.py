@@ -743,7 +743,7 @@ def _write_plan(src: Path, segments: list[dict[str, Any]], vias: list[dict[str, 
         }
         for v in vias
     ]
-    applied = routing_toolset._apply_specs_to_board(board, local_traces, local_vias, locked=locked)
+    applied = routing_toolset._apply_specs_to_board(board, local_traces, local_vias, **({"locked": True} if locked else {}))
     added_uuids: list[str] = []
     for c in board._sexp.children:
         if id(c) in before_ids or c.is_atom or c.name not in ("segment", "via"):
@@ -1374,7 +1374,7 @@ def propose_guided_route(
             base_dir = tmp_path / "before"
             checkpoint.copy_project(src, base_dir, skip_suffixes=(".kicad_net",), max_bytes=te._MAX_COPY_BYTES)
             before = _measure(base_dir / src.name, drc)
-            written = _write_plan(src, plan["segments"], plan["vias"], tmp_path / "after", locked)
+            written = _write_plan(src, plan["segments"], plan["vias"], tmp_path / "after", *([True] if locked else []))
             mismatches = _verify_written(written["pcb"], plan["segments"], plan["vias"], src_pcb=src,
                                          added=written["added_uuids"], locked=locked)
             if mismatches:
@@ -1437,7 +1437,7 @@ def confirm_guided_route(pcb_path: str | Path, revision_token: str, *, drc: Any 
         return {"status": "error", "reason": problem, **te.frame(src)}
 
     def write(tmp: Path) -> dict[str, Any]:
-        return _write_plan(src, entry["segments"], entry["vias"], tmp, entry["locked"])
+        return _write_plan(src, entry["segments"], entry["vias"], tmp, *([True] if entry["locked"] else []))
 
     def verify(tmp: Path, state: dict[str, Any]) -> dict[str, Any]:
         mismatches = _verify_written(state["pcb"], entry["segments"], entry["vias"], src_pcb=src,
