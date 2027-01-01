@@ -86,7 +86,7 @@ The server (`server.py`) starts with a small set of tools and keeps the rest in 
   - `propose_library_model_paths` / `confirm_library_model_paths` (set, correct or remove the 3D model path of a library footprint; `check_project` names the paths that do not resolve, `library_model_paths`; issue 719);
   - `propose_library_removal` / `confirm_library_removal` (symbols, footprints and their 3D models that no file of the project names, taken out of a project library; issue 696).
 - `schematic`: symbols, wiring, labels, footprint assignment and connectivity, including:
-  - `check_schematic_readability` (read-only: can a person follow the drawing; errors, a label-only warning, and `incomplete` for what it does not compare; issue 923),
+  - `check_schematic_readability` (read-only: can a person follow the drawing; errors, a label-only warning, `incomplete` for what it cannot judge, and `compared` for the whole of what it checked; issue 923),
   - `check_schematic_style` (read-only: the house-style findings of every sheet of a project, with what could not be measured; issue 505),
   - `propose_move_region` / `confirm_move_region` (a block of a sheet moved as one unit, with its wires, labels and texts, the contacts and the netlist compared before and after; `sheet_block_move.py`, issue 509),
   - `move_sheet_symbols` (moves and resizes sheet symbols with their pins and texts, netlist compared before and after; issue 524),

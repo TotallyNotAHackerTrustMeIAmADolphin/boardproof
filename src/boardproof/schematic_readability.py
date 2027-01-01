@@ -13,7 +13,7 @@ The rules (``RULES``), each reported per offender with its sheet, a position and
 
 ``symbol_overlap``, ``text_overlap``, ``outside_page``
     Taken from the engine of ``find_overlaps`` (``sheet_overlaps``, issue 923: one engine, no second list): bodies on bodies; texts on texts, bodies, wires, pin texts and their own symbol's lines; items past the frame or the page.
-    What that engine does not read makes the sheet ``not_measured``; what it leaves out by design is named in ``not_compared``.
+    What that engine does not read makes the sheet ``not_measured``; what is compared is stated in the answer's ``compared``, and nothing else is checked.
 ``wire_not_orthogonal``
     A wire is neither horizontal nor vertical.
 ``wire_off_grid``
@@ -85,7 +85,7 @@ _OWN_COMPARED = {
     "net_unlabelled_between_blocks": "a long wired net between two or more parts: it has a label or a power symbol",
     "value_not_visible": "the Value of each part is shown",
     "model_name_not_visible": "a simulation model name of a part is shown",
-    "label_only_wiring": "the pins of two parts on one sheet: joined by a wire or only by a label",
+    "label_only_wiring": "the pins of two parts on one sheet, supply nets left out: joined by a wire or only by a label",
 }
 
 
